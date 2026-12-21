@@ -28,9 +28,9 @@ tone ms="10000":
     adb -s {{device}} shell input keyevent KEYCODE_WAKEUP
     adb -s {{device}} shell am start -n {{app_id}}/.MainActivity --ez test_tone true --ei tone_ms {{ms}}
 
-# Follow the receiver's log on the Fire TV.
+# Follow the receiver's log on the TV device.
 logs:
-    adb -s {{device}} logcat -v time --pid=$(adb -s {{device}} shell pidof -s {{app_id}}) 
+    adb -s {{device}} logcat -v time -s Speaker SpeakerService AudioOutput MediaReceiver ControlServer Advertiser Foreground FireSpeakerBoot FireSpeaker AndroidRuntime
 
 # Run the Rust and Kotlin unit tests.
 test:
