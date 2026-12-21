@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "fire-speaker"
-include(":app")
+include(":app", ":core")

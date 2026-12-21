@@ -16,7 +16,7 @@ Everything runs inside `nix develop`:
 nix develop
 just sender     # build the sender
 just receiver   # build the APK
-just deploy     # install and launch on the Fire TV (FIRE_TV=ip:port to override)
+just deploy     # install and launch on the Fire TV (FIRE_SPEAKER_DEVICE=ip:port to override)
 just test
 ```
 

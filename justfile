@@ -1,6 +1,7 @@
 # Run everything inside `nix develop`.
 
-device := env_var_or_default("FIRE_TV", "192.168.8.21:5555")
+# adb address of the TV device; override with FIRE_SPEAKER_DEVICE=ip:port.
+device := env_var_or_default("FIRE_SPEAKER_DEVICE", "192.168.8.21:5555")
 app_id := "io.github.nvpr.firespeaker"
 apk := "receiver/app/build/outputs/apk/debug/app-debug.apk"
 
