@@ -9,6 +9,10 @@ repository = "https://github.com/nvpr/fire-speaker"
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
+ctrlc = "3"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+log = "0.4"
+rtrb = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pipewire = "0.10"
