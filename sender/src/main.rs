@@ -139,6 +139,9 @@ fn monitor(device: &str) -> Result<()> {
     let mut out = std::io::stderr();
     while !stop.load(Ordering::SeqCst) {
         std::thread::park_timeout(Duration::from_millis(100));
+        if capture.failed() {
+            anyhow::bail!("capture stopped: the output device is gone");
+        }
         while let Ok(v) = capture.volume.try_recv() {
             volume = v;
         }

@@ -5,6 +5,8 @@
 //! of the captured output device. Only the PipeWire backend exists today;
 //! macOS (Core Audio) and Windows (WASAPI loopback) backends plug in here.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 #[cfg(target_os = "linux")]
@@ -52,7 +54,15 @@ pub struct CaptureOptions {
 pub struct Capture {
     /// Volume changes of the captured device.
     pub volume: mpsc::Receiver<DeviceVolume>,
+    failed: Arc<AtomicBool>,
     _backend: Backend,
+}
+
+impl Capture {
+    /// True once capture has stopped for good, for example because the device was removed.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -62,14 +72,15 @@ type Backend = ();
 
 pub fn start(options: &CaptureOptions, sink: Box<dyn AudioSink>) -> anyhow::Result<Capture> {
     let (volume_tx, volume) = mpsc::channel();
+    let failed = Arc::new(AtomicBool::new(false));
 
     #[cfg(target_os = "linux")]
-    let backend = pipewire::start(&options.device, sink, volume_tx)?;
+    let backend = pipewire::start(&options.device, sink, volume_tx, failed.clone())?;
     #[cfg(not(target_os = "linux"))]
     let backend = {
-        let _ = (options, sink, volume_tx);
+        let _ = (options, sink, volume_tx, &failed);
         anyhow::bail!("no capture backend for this platform yet");
     };
 
-    Ok(Capture { volume, _backend: backend })
+    Ok(Capture { volume, failed, _backend: backend })
 }

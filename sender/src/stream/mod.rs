@@ -144,8 +144,14 @@ pub fn run(options: StreamOptions, stop: Arc<AtomicBool>) -> Result<()> {
         shared: shared.clone(),
     };
     let capture = capture::start(&capture::CaptureOptions { device: options.device.clone() }, Box::new(sink))?;
-    let links =
-        Links { volume_rx: &capture.volume, commands: &commands, retired: &retired, shared: &shared, stop: &stop };
+    let links = Links {
+        capture: &capture,
+        volume_rx: &capture.volume,
+        commands: &commands,
+        retired: &retired,
+        shared: &shared,
+        stop: &stop,
+    };
     let result = control_loop(&options, &links);
     drop(capture);
     let errors = shared.send_errors.load(Ordering::Relaxed);
@@ -194,6 +200,7 @@ impl Connection {
 
 /// The control thread's links to the capture and the real-time sink.
 struct Links<'a> {
+    capture: &'a capture::Capture,
     volume_rx: &'a mpsc::Receiver<DeviceVolume>,
     commands: &'a mpsc::SyncSender<Command>,
     retired: &'a mpsc::Receiver<Box<Active>>,
@@ -313,7 +320,7 @@ fn connect(receiver: &Receiver, session: u32, sender: &str, stop: &AtomicBool) -
 }
 
 fn stream_to(connection: &Connection, options: &StreamOptions, links: &Links, volume: &mut DeviceVolume) -> Result<()> {
-    let Links { volume_rx, commands, retired, shared, stop } = *links;
+    let Links { volume_rx, commands, retired, shared, stop, .. } = *links;
     let w = &connection.welcome;
     let session = connection.session;
     if w.v > PROTOCOL_VERSION {
@@ -356,6 +363,9 @@ fn stream_to(connection: &Connection, options: &StreamOptions, links: &Links, vo
 
     loop {
         while retired.try_recv().is_ok() {}
+        if links.capture.failed() {
+            return Err(Fatal("capture stopped: the output device is gone".into()).into());
+        }
         if stop.load(Ordering::SeqCst) {
             if tty {
                 eprintln!();

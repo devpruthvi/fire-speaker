@@ -14,6 +14,8 @@ use pw::spa::pod::{Pod, Value, ValueArray};
 use pw::types::ObjectType;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
@@ -34,12 +36,17 @@ impl Drop for Handle {
     }
 }
 
-pub fn start(device: &str, sink: Box<dyn AudioSink>, volume_tx: mpsc::Sender<DeviceVolume>) -> Result<Handle> {
+pub fn start(
+    device: &str,
+    sink: Box<dyn AudioSink>,
+    volume_tx: mpsc::Sender<DeviceVolume>,
+    failed: Arc<AtomicBool>,
+) -> Result<Handle> {
     let (quit, quit_rx) = pw::channel::channel::<()>();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
     let device = device.to_owned();
     let thread = std::thread::Builder::new().name("pipewire".into()).spawn(move || {
-        let result = run(&device, sink, volume_tx, quit_rx, &ready_tx);
+        let result = run(&device, sink, volume_tx, failed, quit_rx, &ready_tx);
         if let Err(e) = result {
             let _ = ready_tx.send(Err(format!("{e:#}")));
         }
@@ -64,6 +71,7 @@ fn run(
     device: &str,
     sink: Box<dyn AudioSink>,
     volume_tx: mpsc::Sender<DeviceVolume>,
+    failed: Arc<AtomicBool>,
     quit_rx: pw::channel::Receiver<()>,
     ready_tx: &mpsc::SyncSender<Result<(), String>>,
 ) -> Result<()> {
@@ -117,15 +125,37 @@ fn run(
         })
         .global_remove({
             let bound = bound.clone();
+            let mainloop = mainloop.clone();
             move |id| {
                 let mut bound = bound.borrow_mut();
                 if bound.as_ref().is_some_and(|(bound_id, _, _)| *bound_id == id) {
-                    log::warn!("output device was removed");
+                    log::error!("the output device was removed");
                     *bound = None;
+                    failed.store(true, Ordering::SeqCst);
+                    mainloop.quit();
                 }
             }
         })
         .register();
+
+    // Wait for the registry's initial contents, then make sure the device exists.
+    // Capturing without it would let the session manager pick another source.
+    let pending = core.sync(0)?;
+    let _core_listener = core
+        .add_listener_local()
+        .done({
+            let mainloop = mainloop.clone();
+            move |id, seq| {
+                if id == pw::core::PW_ID_CORE && seq == pending {
+                    mainloop.quit();
+                }
+            }
+        })
+        .register();
+    mainloop.run();
+    if bound.borrow().is_none() {
+        anyhow::bail!("output device \"{device}\" not found in PipeWire (is the Fire Speaker sink configured?)");
+    }
 
     let mut props = pw::properties::PropertiesBox::new();
     props.insert(*pw::keys::MEDIA_TYPE, "Audio");
@@ -139,8 +169,9 @@ fn run(
     props.insert(*pw::keys::NODE_LATENCY, NODE_LATENCY);
     // Don't keep the sink running when nothing plays to it.
     props.insert(*pw::keys::NODE_PASSIVE, "true");
-    // Never fall back to the default sink: that would send all desktop audio to the TV.
-    props.insert("node.dont-fallback", "true");
+    // No node.dont-fallback: WirePlumber then refuses to link a sink's monitor
+    // when that sink is the default output. The device check above (and the
+    // removal handler) keep audio from falling back to another output.
 
     let stream = pw::stream::StreamBox::new(&core, "fire-speaker-capture", props)?;
     let state = ProcessState { sink, scratch: Box::new([0.0; SCRATCH]) };
