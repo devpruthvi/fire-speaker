@@ -16,12 +16,10 @@ pub fn socket_for(dest: SocketAddr) -> Result<UdpSocket> {
         log::debug!("cannot set DSCP: {e}");
     }
     socket.set_send_buffer_size(256 * 1024)?;
-    let any: SocketAddr = if dest.is_ipv4() {
-        "0.0.0.0:0".parse()?
-    } else {
-        "[::]:0".parse()?
-    };
+    let any: SocketAddr = if dest.is_ipv4() { "0.0.0.0:0".parse()? } else { "[::]:0".parse()? };
     socket.bind(&any.into())?;
     socket.connect(&dest.into())?;
+    // Sent from the real-time audio thread: never block it.
+    socket.set_nonblocking(true)?;
     Ok(socket.into())
 }

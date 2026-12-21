@@ -32,19 +32,11 @@ pub struct Receiver {
 
 impl Receiver {
     fn direct(ip: IpAddr, port: u16) -> Self {
-        Self {
-            control: SocketAddr::new(ip, port),
-            name: None,
-            model: None,
-            platform: None,
-            codecs: vec![],
-        }
+        Self { control: SocketAddr::new(ip, port), name: None, model: None, platform: None, codecs: vec![] }
     }
 
     pub fn label(&self) -> String {
-        self.name
-            .clone()
-            .unwrap_or_else(|| self.control.ip().to_string())
+        self.name.clone().unwrap_or_else(|| self.control.ip().to_string())
     }
 }
 
@@ -67,9 +59,7 @@ fn browse(
             };
             let name = mdns_sd::instance_name_unescaped(&service.fullname);
             let txt = |key| service.get_property_val_str(key).map(str::to_owned);
-            let codecs = txt("codecs")
-                .map(|c| c.split(',').map(str::to_owned).collect())
-                .unwrap_or_default();
+            let codecs = txt("codecs").map(|c| c.split(',').map(str::to_owned).collect()).unwrap_or_default();
             log::debug!("found {name} at {ip}:{}", service.port);
             found.insert(
                 name.clone(),
@@ -89,31 +79,19 @@ fn browse(
 
 /// `fire-speaker list`.
 pub fn list() -> Result<()> {
-    eprintln!(
-        "Looking for Fire Speaker receivers for {} s…",
-        BROWSE_TIME.as_secs()
-    );
+    eprintln!("Looking for Fire Speaker receivers for {} s…", BROWSE_TIME.as_secs());
     let found = browse(&AtomicBool::new(false), |_| false)?;
     let last = state::load();
     if found.is_empty() {
-        println!(
-            "No receivers found. Is the Fire Speaker app running on the TV, and is mDNS (UDP 5353) allowed?"
-        );
+        println!("No receivers found. Is the Fire Speaker app running on the TV, and is mDNS (UDP 5353) allowed?");
         if let Some(last) = last {
-            println!(
-                "Last used: {} at {}",
-                last.name.as_deref().unwrap_or("?"),
-                last.address
-            );
+            println!("Last used: {} at {}", last.name.as_deref().unwrap_or("?"), last.address);
         }
         return Ok(());
     }
     for r in found.values() {
-        let mark = if last.as_ref().and_then(|l| l.name.as_deref()) == r.name.as_deref() {
-            "  (last used)"
-        } else {
-            ""
-        };
+        let mark =
+            if last.as_ref().and_then(|l| l.name.as_deref()) == r.name.as_deref() { "  (last used)" } else { "" };
         println!(
             "{:<32} {:<21} {:<22} {:<9} {}{mark}",
             r.label(),
@@ -127,21 +105,13 @@ pub fn list() -> Result<()> {
 }
 
 /// Finds the receiver to stream to. Returns `Ok(None)` if asked to stop while searching.
-pub fn resolve(
-    host: Option<IpAddr>,
-    name: Option<&str>,
-    stop: &AtomicBool,
-) -> Result<Option<Receiver>> {
+pub fn resolve(host: Option<IpAddr>, name: Option<&str>, stop: &AtomicBool) -> Result<Option<Receiver>> {
     if let Some(ip) = host {
         return Ok(Some(Receiver::direct(ip, CONTROL_PORT)));
     }
     let last = state::load();
-    let wanted = name
-        .map(str::to_owned)
-        .or_else(|| last.as_ref().and_then(|l| l.name.clone()));
-    let found = browse(stop, |found| {
-        wanted.as_ref().is_some_and(|w| found.contains_key(w))
-    })?;
+    let wanted = name.map(str::to_owned).or_else(|| last.as_ref().and_then(|l| l.name.clone()));
+    let found = browse(stop, |found| wanted.as_ref().is_some_and(|w| found.contains_key(w)))?;
     if stop.load(Ordering::SeqCst) {
         return Ok(None);
     }
@@ -159,19 +129,13 @@ pub fn resolve(
         0 => {}
         _ => {
             let first = found.values().next().cloned();
-            log::warn!(
-                "several receivers found ({}); using the first. Pick one with --name.",
-                names(&found)
-            );
+            log::warn!("several receivers found ({}); using the first. Pick one with --name.", names(&found));
             return Ok(first);
         }
     }
     // mDNS may be filtered: fall back to the last address that worked.
     if let Some(last) = last {
-        log::info!(
-            "no mDNS answer; trying the last used receiver at {}",
-            last.address
-        );
+        log::info!("no mDNS answer; trying the last used receiver at {}", last.address);
         let mut r = Receiver::direct(last.address.ip(), last.address.port());
         r.name = last.name;
         return Ok(Some(r));
@@ -180,20 +144,13 @@ pub fn resolve(
 }
 
 fn names(found: &BTreeMap<String, Receiver>) -> String {
-    if found.is_empty() {
-        "none".into()
-    } else {
-        found.keys().cloned().collect::<Vec<_>>().join(", ")
-    }
+    if found.is_empty() { "none".into() } else { found.keys().cloned().collect::<Vec<_>>().join(", ") }
 }
 
 /// Records a successful connection so the next run picks the same receiver.
 pub fn remember(receiver: &Receiver, welcome: &Welcome) {
     let saved = state::LastReceiver {
-        name: receiver
-            .name
-            .clone()
-            .or_else(|| Some(welcome.receiver.clone())),
+        name: receiver.name.clone().or_else(|| Some(welcome.receiver.clone())),
         address: receiver.control,
     };
     if let Err(e) = state::save(&saved) {

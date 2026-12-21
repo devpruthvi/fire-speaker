@@ -17,12 +17,7 @@ pub struct PacketPipeline {
 }
 
 impl PacketPipeline {
-    pub fn new(
-        encoder: Box<dyn Encoder>,
-        ssrc: u32,
-        initial_seq: u16,
-        initial_timestamp: u32,
-    ) -> Self {
+    pub fn new(encoder: Box<dyn Encoder>, ssrc: u32, initial_seq: u16, initial_timestamp: u32) -> Self {
         let pt = encoder.codec().payload_type();
         Self {
             encoder,
@@ -56,8 +51,7 @@ impl PacketPipeline {
         }
         let (header, payload) = packet.split_at_mut(HEADER_LEN);
         let len = self.encoder.encode(pcm, payload)?;
-        self.packetizer
-            .write_header(header.try_into()?, timestamp, marker);
+        self.packetizer.write_header(header.try_into()?, timestamp, marker);
         Ok(Some(HEADER_LEN + len))
     }
 }
@@ -86,14 +80,12 @@ mod tests {
             .iter()
             .map(|&level| {
                 let pcm = vec![level; p.block_samples()];
-                p.process(&pcm, peak(&pcm), &mut buf)
-                    .unwrap()
-                    .map(|len| Packet {
-                        seq: u16::from_be_bytes([buf[2], buf[3]]),
-                        ts: u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]),
-                        marker: buf[1] & 0x80 != 0,
-                        len,
-                    })
+                p.process(&pcm, peak(&pcm), &mut buf).unwrap().map(|len| Packet {
+                    seq: u16::from_be_bytes([buf[2], buf[3]]),
+                    ts: u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]),
+                    marker: buf[1] & 0x80 != 0,
+                    len,
+                })
             })
             .collect()
     }
@@ -102,18 +94,9 @@ mod tests {
     fn l16_packets_are_5ms_with_240_frame_timestamps() {
         let packets: Vec<_> = run(&[0.5; 4]).into_iter().map(Option::unwrap).collect();
         assert!(packets.iter().all(|p| p.len == 12 + 960));
-        assert_eq!(
-            packets.iter().map(|p| p.ts).collect::<Vec<_>>(),
-            [1000, 1240, 1480, 1720]
-        );
-        assert_eq!(
-            packets.iter().map(|p| p.seq).collect::<Vec<_>>(),
-            [65534, 65535, 0, 1]
-        );
-        assert_eq!(
-            packets.iter().map(|p| p.marker).collect::<Vec<_>>(),
-            [true, false, false, false]
-        );
+        assert_eq!(packets.iter().map(|p| p.ts).collect::<Vec<_>>(), [1000, 1240, 1480, 1720]);
+        assert_eq!(packets.iter().map(|p| p.seq).collect::<Vec<_>>(), [65534, 65535, 0, 1]);
+        assert_eq!(packets.iter().map(|p| p.marker).collect::<Vec<_>>(), [true, false, false, false]);
         // 200 packets per second at 48 kHz.
         assert_eq!(SAMPLE_RATE as usize / Codec::L16.frames_per_packet(), 200);
     }

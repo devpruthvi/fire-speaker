@@ -1,13 +1,11 @@
 //! Audio capture.
 //!
-//! Every backend delivers interleaved stereo `f32` samples at [`SAMPLE_RATE`] into a
-//! lock-free ring buffer, and reports the volume of the captured output device.
-//! Only the PipeWire backend exists today; macOS and Windows backends plug in here.
+//! A backend calls an [`AudioSink`] on its real-time audio thread with
+//! interleaved stereo `f32` samples at [`SAMPLE_RATE`], and reports the volume
+//! of the captured output device. Only the PipeWire backend exists today;
+//! macOS (Core Audio) and Windows (WASAPI loopback) backends plug in here.
 
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 use std::sync::mpsc;
-use std::thread::Thread;
 
 #[cfg(target_os = "linux")]
 mod pipewire;
@@ -15,8 +13,14 @@ mod pipewire;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
-/// Ring buffer length: plenty of slack for a stalled consumer.
-const RING_SECONDS: usize = 1;
+/// Receives captured audio on the backend's real-time thread.
+///
+/// Implementations must not allocate, lock or block: they run inside the
+/// audio graph's cycle.
+pub trait AudioSink: Send + 'static {
+    /// Interleaved stereo samples; the length is always a multiple of [`CHANNELS`].
+    fn process(&mut self, samples: &[f32]);
+}
 
 /// Volume of the captured output device, as set in the desktop's volume control.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,10 +39,7 @@ impl DeviceVolume {
 
 impl Default for DeviceVolume {
     fn default() -> Self {
-        Self {
-            gain: 1.0,
-            muted: false,
-        }
+        Self { gain: 1.0, muted: false }
     }
 }
 
@@ -49,67 +50,26 @@ pub struct CaptureOptions {
 
 /// A running capture. Dropping it stops the backend.
 pub struct Capture {
-    /// Interleaved stereo samples.
-    pub samples: rtrb::Consumer<f32>,
     /// Volume changes of the captured device.
     pub volume: mpsc::Receiver<DeviceVolume>,
-    /// Samples discarded because the consumer fell behind.
-    pub overruns: Arc<AtomicU64>,
     _backend: Backend,
 }
-
-impl Capture {
-    /// Splits the capture so its parts can move to different threads. Capture
-    /// stops when the returned guard is dropped.
-    pub fn split(
-        self,
-    ) -> (
-        rtrb::Consumer<f32>,
-        mpsc::Receiver<DeviceVolume>,
-        Arc<AtomicU64>,
-        CaptureGuard,
-    ) {
-        (
-            self.samples,
-            self.volume,
-            self.overruns,
-            CaptureGuard(self._backend),
-        )
-    }
-}
-
-/// Keeps the capture backend running.
-pub struct CaptureGuard(#[allow(dead_code)] Backend);
 
 #[cfg(target_os = "linux")]
 type Backend = pipewire::Handle;
 #[cfg(not(target_os = "linux"))]
 type Backend = ();
 
-/// Starts capturing. `waker` is unparked whenever new samples are available.
-pub fn start(options: &CaptureOptions, waker: Thread) -> anyhow::Result<Capture> {
-    let (producer, samples) = rtrb::RingBuffer::new(SAMPLE_RATE as usize * CHANNELS * RING_SECONDS);
+pub fn start(options: &CaptureOptions, sink: Box<dyn AudioSink>) -> anyhow::Result<Capture> {
     let (volume_tx, volume) = mpsc::channel();
-    let overruns = Arc::new(AtomicU64::new(0));
 
     #[cfg(target_os = "linux")]
-    let backend = pipewire::start(
-        &options.device,
-        producer,
-        waker,
-        overruns.clone(),
-        volume_tx,
-    )?;
+    let backend = pipewire::start(&options.device, sink, volume_tx)?;
     #[cfg(not(target_os = "linux"))]
     let backend = {
-        let _ = (options, producer, waker, volume_tx);
+        let _ = (options, sink, volume_tx);
         anyhow::bail!("no capture backend for this platform yet");
     };
 
-    Ok(Capture {
-        samples,
-        volume,
-        overruns,
-        _backend: backend,
-    })
+    Ok(Capture { volume, _backend: backend })
 }

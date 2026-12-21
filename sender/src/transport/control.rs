@@ -106,16 +106,9 @@ mod tests {
 
     #[test]
     fn hello_and_format_shape() {
-        let hello: Value = serde_json::from_slice(&encode(&ToReceiver::Hello {
-            v: 1,
-            session: 7,
-            sender: "pc",
-        }))
-        .unwrap();
-        assert_eq!(
-            hello,
-            json!({"type": "hello", "v": 1, "session": 7, "sender": "pc"})
-        );
+        let hello: Value =
+            serde_json::from_slice(&encode(&ToReceiver::Hello { v: 1, session: 7, sender: "pc" })).unwrap();
+        assert_eq!(hello, json!({"type": "hello", "v": 1, "session": 7, "sender": "pc"}));
 
         let format: Value = serde_json::from_slice(&encode(&ToReceiver::Format {
             session: 7,
@@ -133,8 +126,7 @@ mod tests {
 
     #[test]
     fn parses_receiver_messages() {
-        let welcome =
-            br#"{"type":"welcome","v":1,"session":7,"receiver":"Cube","model":"Amazon AFTGAZL",
+        let welcome = br#"{"type":"welcome","v":1,"session":7,"receiver":"Cube","model":"Amazon AFTGAZL",
             "platform":"fireos","codecs":["l16"],"media_port":5004}"#;
         match decode(welcome) {
             Some(FromReceiver::Welcome(w)) => {
@@ -145,21 +137,10 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let status = br#"{"type":"status","session":7,"format":true,"buffer_ms":41.5}"#;
-        assert!(
-            matches!(decode(status), Some(FromReceiver::Status(s)) if s.format && s.buffer_ms == 41.5)
-        );
+        assert!(matches!(decode(status), Some(FromReceiver::Status(s)) if s.format && s.buffer_ms == 41.5));
         let error = br#"{"type":"error","session":-1,"message":"unknown session"}"#;
-        assert!(matches!(
-            decode(error),
-            Some(FromReceiver::Error {
-                session: Some(-1),
-                ..
-            })
-        ));
-        assert!(matches!(
-            decode(br#"{"type":"future"}"#),
-            Some(FromReceiver::Unknown)
-        ));
+        assert!(matches!(decode(error), Some(FromReceiver::Error { session: Some(-1), .. })));
+        assert!(matches!(decode(br#"{"type":"future"}"#), Some(FromReceiver::Unknown)));
         assert!(decode(b"not json").is_none());
     }
 }

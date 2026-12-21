@@ -35,10 +35,7 @@ mod tests {
         let mut out = [0u8; 10];
         let n = L16.encode(&[0.0, 1.0, -1.0, 2.0, 0.5], &mut out).unwrap();
         assert_eq!(n, 10);
-        assert_eq!(
-            out,
-            [0x00, 0x00, 0x7F, 0xFF, 0x80, 0x01, 0x7F, 0xFF, 0x40, 0x00]
-        );
+        assert_eq!(out, [0x00, 0x00, 0x7F, 0xFF, 0x80, 0x01, 0x7F, 0xFF, 0x40, 0x00]);
     }
 
     #[test]

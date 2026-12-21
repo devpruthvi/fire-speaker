@@ -1,10 +1,10 @@
 //! PipeWire backend: captures the monitor of a sink (by default `fire-speaker`).
 //!
 //! The PipeWire main loop runs on its own thread. The stream's process callback
-//! runs on PipeWire's real-time data thread and only copies samples into a
-//! pre-allocated ring buffer, so it never allocates or blocks.
+//! runs on PipeWire's real-time data thread (made real-time through rtkit) and
+//! hands samples to the [`AudioSink`] without allocating.
 
-use super::{CHANNELS, DeviceVolume, SAMPLE_RATE};
+use super::{AudioSink, CHANNELS, DeviceVolume, SAMPLE_RATE};
 use anyhow::{Context, Result, anyhow};
 use pipewire as pw;
 use pw::node::{Node, NodeListener};
@@ -14,10 +14,8 @@ use pw::spa::pod::{Pod, Value, ValueArray};
 use pw::types::ObjectType;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::thread::{JoinHandle, Thread};
+use std::thread::JoinHandle;
 
 /// Requested graph quantum: ~5 ms, matching the L16 packet size.
 const NODE_LATENCY: &str = "256/48000";
@@ -36,48 +34,35 @@ impl Drop for Handle {
     }
 }
 
-pub fn start(
-    device: &str,
-    producer: rtrb::Producer<f32>,
-    waker: Thread,
-    overruns: Arc<AtomicU64>,
-    volume_tx: mpsc::Sender<DeviceVolume>,
-) -> Result<Handle> {
+pub fn start(device: &str, sink: Box<dyn AudioSink>, volume_tx: mpsc::Sender<DeviceVolume>) -> Result<Handle> {
     let (quit, quit_rx) = pw::channel::channel::<()>();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
     let device = device.to_owned();
-    let thread = std::thread::Builder::new()
-        .name("pipewire".into())
-        .spawn(move || {
-            let result = run(
-                &device, producer, waker, overruns, volume_tx, quit_rx, &ready_tx,
-            );
-            if let Err(e) = result {
-                let _ = ready_tx.send(Err(format!("{e:#}")));
-            }
-        })?;
+    let thread = std::thread::Builder::new().name("pipewire".into()).spawn(move || {
+        let result = run(&device, sink, volume_tx, quit_rx, &ready_tx);
+        if let Err(e) = result {
+            let _ = ready_tx.send(Err(format!("{e:#}")));
+        }
+    })?;
     match ready_rx.recv() {
-        Ok(Ok(())) => Ok(Handle {
-            quit,
-            thread: Some(thread),
-        }),
+        Ok(Ok(())) => Ok(Handle { quit, thread: Some(thread) }),
         Ok(Err(e)) => Err(anyhow!(e)),
         Err(_) => Err(anyhow!("PipeWire thread exited during startup")),
     }
 }
 
+/// Converted samples per sink call.
+const SCRATCH: usize = 4096;
+
 /// State owned by the real-time process callback.
 struct ProcessState {
-    producer: rtrb::Producer<f32>,
-    waker: Thread,
-    overruns: Arc<AtomicU64>,
+    sink: Box<dyn AudioSink>,
+    scratch: Box<[f32; SCRATCH]>,
 }
 
 fn run(
     device: &str,
-    producer: rtrb::Producer<f32>,
-    waker: Thread,
-    overruns: Arc<AtomicU64>,
+    sink: Box<dyn AudioSink>,
     volume_tx: mpsc::Sender<DeviceVolume>,
     quit_rx: pw::channel::Receiver<()>,
     ready_tx: &mpsc::SyncSender<Result<(), String>>,
@@ -85,9 +70,7 @@ fn run(
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
-    let core = context
-        .connect_rc(None)
-        .context("cannot connect to PipeWire; is it running?")?;
+    let core = context.connect_rc(None).context("cannot connect to PipeWire; is it running?")?;
 
     let _quit = quit_rx.attach(mainloop.loop_(), {
         let mainloop = mainloop.clone();
@@ -136,10 +119,7 @@ fn run(
             let bound = bound.clone();
             move |id| {
                 let mut bound = bound.borrow_mut();
-                if bound
-                    .as_ref()
-                    .is_some_and(|(bound_id, _, _)| *bound_id == id)
-                {
+                if bound.as_ref().is_some_and(|(bound_id, _, _)| *bound_id == id) {
                     log::warn!("output device was removed");
                     *bound = None;
                 }
@@ -163,11 +143,7 @@ fn run(
     props.insert("node.dont-fallback", "true");
 
     let stream = pw::stream::StreamBox::new(&core, "fire-speaker-capture", props)?;
-    let state = ProcessState {
-        producer,
-        waker,
-        overruns,
-    };
+    let state = ProcessState { sink, scratch: Box::new([0.0; SCRATCH]) };
     let _stream_listener = stream
         .add_local_listener_with_user_data(state)
         .state_changed(|_, _, old, new| {
@@ -195,39 +171,25 @@ fn run(
     Ok(())
 }
 
-/// Real-time callback: copy the buffer into the ring. No allocation, no locks.
+/// Real-time callback: convert the buffer and pass it on. No allocation, no locks.
 fn process(stream: &pw::stream::Stream, state: &mut ProcessState) {
-    let Some(mut buffer) = stream.dequeue_buffer() else {
-        return;
-    };
+    let Some(mut buffer) = stream.dequeue_buffer() else { return };
     let datas = buffer.datas_mut();
-    let Some(data) = datas.first_mut() else {
-        return;
-    };
+    let Some(data) = datas.first_mut() else { return };
     let chunk = data.chunk();
     let (offset, size) = (chunk.offset() as usize, chunk.size() as usize);
     let Some(bytes) = data.data() else { return };
-    let Some(bytes) = bytes.get(offset..offset + size) else {
-        return;
-    };
+    let Some(bytes) = bytes.get(offset..offset + size) else { return };
 
-    let n = bytes.len() / 4;
-    let writable = n.min(state.producer.slots());
-    if writable < n {
-        state
-            .overruns
-            .fetch_add((n - writable) as u64, Ordering::Relaxed);
-    }
-    if writable > 0
-        && let Ok(chunk) = state.producer.write_chunk_uninit(writable)
-    {
-        let samples = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b));
-        chunk.fill_from_iter(samples);
-        state.waker.unpark();
+    // Whole frames only, in scratch-sized pieces.
+    let frame_bytes = 4 * CHANNELS;
+    let bytes = &bytes[..bytes.len() / frame_bytes * frame_bytes];
+    for piece in bytes.chunks(SCRATCH * 4) {
+        let samples = piece.len() / 4;
+        for (dst, src) in state.scratch.iter_mut().zip(piece.as_chunks::<4>().0) {
+            *dst = f32::from_le_bytes(*src);
+        }
+        state.sink.process(&state.scratch[..samples]);
     }
 }
 
@@ -246,13 +208,10 @@ fn format_pod() -> Result<Vec<u8>> {
         id: ParamType::EnumFormat.as_raw(),
         properties: info.into(),
     };
-    Ok(spa::pod::serialize::PodSerializer::serialize(
-        std::io::Cursor::new(Vec::new()),
-        &Value::Object(object),
-    )
-    .map_err(|e| anyhow!("serialize format: {e:?}"))?
-    .0
-    .into_inner())
+    Ok(spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(object))
+        .map_err(|e| anyhow!("serialize format: {e:?}"))?
+        .0
+        .into_inner())
 }
 
 /// Extracts `channelVolumes` and `mute` from a node's Props param.
@@ -266,9 +225,7 @@ fn parse_volume(pod: &Pod) -> Option<DeviceVolume> {
     let mut muted = false;
     for prop in &object.properties {
         match (prop.key, &prop.value) {
-            (spa::sys::SPA_PROP_channelVolumes, Value::ValueArray(ValueArray::Float(v)))
-                if !v.is_empty() =>
-            {
+            (spa::sys::SPA_PROP_channelVolumes, Value::ValueArray(ValueArray::Float(v))) if !v.is_empty() => {
                 gain = Some(v.iter().sum::<f32>() / v.len() as f32);
             }
             (spa::sys::SPA_PROP_mute, Value::Bool(m)) => muted = *m,

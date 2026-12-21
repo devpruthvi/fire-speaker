@@ -1,22 +1,21 @@
 //! Streaming session: capture → encode → RTP, plus the control channel.
 //!
-//! Two threads:
-//! - the caller's thread runs the real-time media loop: it drains the capture
-//!   ring in packet-sized blocks and sends RTP, using only pre-allocated buffers;
-//! - a control thread finds the receiver, negotiates the session, sends
-//!   keepalives and volume changes, reconnects when needed, and hands the media
-//!   loop a ready-made pipeline over a channel.
+//! - [`StreamSink`] runs on the capture backend's real-time thread: it regroups
+//!   audio into packet-sized blocks, encodes, packs RTP and sends it on a
+//!   non-blocking socket. It never allocates, locks or blocks.
+//! - The control thread finds the receiver, negotiates the session, sends
+//!   keepalives and volume changes, reconnects when needed, and hands the sink
+//!   ready-made pipelines over a bounded channel. Replaced pipelines come back to
+//!   the control thread, so nothing is freed on the real-time thread.
 
 mod gate;
 mod pipeline;
 
-use crate::capture::{self, CHANNELS, DeviceVolume};
+use crate::capture::{self, AudioSink, CHANNELS, DeviceVolume};
 use crate::discovery::{self, Receiver};
 use crate::encode::{self, Codec, MAX_PAYLOAD};
 use crate::meter;
-use crate::transport::control::{
-    self, FromReceiver, PROTOCOL_VERSION, Status, ToReceiver, Welcome,
-};
+use crate::transport::control::{self, FromReceiver, PROTOCOL_VERSION, Status, ToReceiver, Welcome};
 use crate::transport::{media, rtp::HEADER_LEN};
 use anyhow::{Context, Result, bail};
 use pipeline::PacketPipeline;
@@ -34,6 +33,8 @@ const RECEIVER_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY_DELAY: Duration = Duration::from_secs(3);
 const HANDSHAKE_ATTEMPTS: u32 = 6;
 const HANDSHAKE_WAIT: Duration = Duration::from_millis(500);
+/// Largest block: 20 ms of stereo audio.
+const MAX_BLOCK: usize = 48 * 20 * CHANNELS;
 
 pub struct StreamOptions {
     pub host: Option<std::net::IpAddr>,
@@ -43,12 +44,15 @@ pub struct StreamOptions {
     pub device: String,
 }
 
-/// Commands from the control thread to the media loop.
+/// A connected media path: where to send and how to encode.
+struct Active {
+    socket: UdpSocket,
+    pipeline: PacketPipeline,
+}
+
+/// Commands from the control thread to the real-time sink.
 enum Command {
-    Start {
-        socket: UdpSocket,
-        pipeline: Box<PacketPipeline>,
-    },
+    Start(Box<Active>),
     Stop,
 }
 
@@ -62,92 +66,93 @@ struct Shared {
     sending: AtomicBool,
 }
 
-pub fn run(options: StreamOptions, stop: Arc<AtomicBool>) -> Result<()> {
-    let capture = capture::start(
-        &capture::CaptureOptions {
-            device: options.device.clone(),
-        },
-        thread::current(),
-    )?;
-    let (samples, volume_rx, overruns, _capture_guard) = capture.split();
-    let shared = Arc::new(Shared::default());
-    let (commands, command_rx) = mpsc::channel();
-
-    let control = thread::Builder::new().name("control".into()).spawn({
-        let shared = shared.clone();
-        let stop = stop.clone();
-        let media_thread = thread::current();
-        move || {
-            let result = control_loop(&options, volume_rx, &commands, &shared, &stop);
-            stop.store(true, Ordering::SeqCst);
-            media_thread.unpark();
-            result
-        }
-    })?;
-
-    media_loop(samples, command_rx, &shared, &stop);
-    let result = control
-        .join()
-        .unwrap_or_else(|_| bail!("control thread panicked"));
-    let overruns = overruns.load(Ordering::Relaxed);
-    if overruns > 0 {
-        log::warn!("{overruns} captured samples were dropped because sending fell behind");
-    }
-    result
+/// Real-time half of the stream. See the module docs.
+struct StreamSink {
+    commands: mpsc::Receiver<Command>,
+    retired: mpsc::SyncSender<Box<Active>>,
+    active: Option<Box<Active>>,
+    block: Box<[f32; MAX_BLOCK]>,
+    filled: usize,
+    packet: Box<[u8; HEADER_LEN + MAX_PAYLOAD]>,
+    shared: Arc<Shared>,
 }
 
-/// Real-time loop: no allocation, no locks, no blocking except waiting for audio.
-fn media_loop(
-    mut samples: rtrb::Consumer<f32>,
-    commands: mpsc::Receiver<Command>,
-    shared: &Shared,
-    stop: &AtomicBool,
-) {
-    let mut active: Option<(UdpSocket, Box<PacketPipeline>)> = None;
-    let mut pcm = [0f32; 48 * 20 * CHANNELS]; // up to 20 ms blocks
-    let mut packet = [0u8; HEADER_LEN + MAX_PAYLOAD];
-    let idle_block = encode::Codec::L16.frames_per_packet() * CHANNELS;
-
-    while !stop.load(Ordering::Relaxed) {
-        while let Ok(command) = commands.try_recv() {
-            active = match command {
-                Command::Start { socket, pipeline } => Some((socket, pipeline)),
-                Command::Stop => None,
-            };
+impl StreamSink {
+    fn retire(&mut self) {
+        if let Some(old) = self.active.take() {
+            // Normally goes back to the control thread; if that queue is full, drop here.
+            let _ = self.retired.try_send(old);
         }
-        let block = active
-            .as_ref()
-            .map_or(idle_block, |(_, p)| p.block_samples());
-        if samples.slots() < block {
-            thread::park_timeout(Duration::from_millis(5));
-            continue;
-        }
-        let Ok(chunk) = samples.read_chunk(block) else {
-            continue;
-        };
-        let (a, b) = chunk.as_slices();
-        pcm[..a.len()].copy_from_slice(a);
-        pcm[a.len()..block].copy_from_slice(b);
-        chunk.commit_all();
+    }
 
-        let pcm = &pcm[..block];
+    fn block_samples(&self) -> usize {
+        self.active.as_ref().map_or(Codec::L16.frames_per_packet() * CHANNELS, |a| a.pipeline.block_samples())
+    }
+
+    fn flush(&mut self, len: usize) {
+        let pcm = &self.block[..len];
         let peak = pipeline::peak(pcm);
-        shared.peak.fetch_max(peak.to_bits(), Ordering::Relaxed); // positive floats order like their bits
-        let Some((socket, pipeline)) = active.as_mut() else {
-            continue;
-        };
-        match pipeline.process(pcm, peak, &mut packet) {
-            Ok(Some(len)) => match socket.send(&packet[..len]) {
-                Ok(_) => _ = shared.packets.fetch_add(1, Ordering::Relaxed),
-                Err(_) => _ = shared.send_errors.fetch_add(1, Ordering::Relaxed),
+        // Positive floats order like their bit patterns.
+        self.shared.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
+        let Some(active) = self.active.as_mut() else { return };
+        match active.pipeline.process(pcm, peak, &mut self.packet[..]) {
+            Ok(Some(n)) => match active.socket.send(&self.packet[..n]) {
+                Ok(_) => _ = self.shared.packets.fetch_add(1, Ordering::Relaxed),
+                Err(_) => _ = self.shared.send_errors.fetch_add(1, Ordering::Relaxed),
             },
             Ok(None) => {}
-            Err(_) => _ = shared.send_errors.fetch_add(1, Ordering::Relaxed),
+            Err(_) => _ = self.shared.send_errors.fetch_add(1, Ordering::Relaxed),
         }
-        shared
-            .sending
-            .store(pipeline.is_sending(), Ordering::Relaxed);
+        self.shared.sending.store(active.pipeline.is_sending(), Ordering::Relaxed);
     }
+}
+
+impl AudioSink for StreamSink {
+    fn process(&mut self, mut samples: &[f32]) {
+        while let Ok(command) = self.commands.try_recv() {
+            self.retire();
+            if let Command::Start(active) = command {
+                self.active = Some(active);
+            }
+            self.filled = 0;
+        }
+        let block = self.block_samples();
+        while !samples.is_empty() {
+            let n = (block - self.filled).min(samples.len());
+            self.block[self.filled..self.filled + n].copy_from_slice(&samples[..n]);
+            self.filled += n;
+            samples = &samples[n..];
+            if self.filled == block {
+                self.flush(block);
+                self.filled = 0;
+            }
+        }
+    }
+}
+
+pub fn run(options: StreamOptions, stop: Arc<AtomicBool>) -> Result<()> {
+    let shared = Arc::new(Shared::default());
+    let (commands, command_rx) = mpsc::sync_channel(4);
+    let (retired_tx, retired) = mpsc::sync_channel(4);
+    let sink = StreamSink {
+        commands: command_rx,
+        retired: retired_tx,
+        active: None,
+        block: Box::new([0.0; MAX_BLOCK]),
+        filled: 0,
+        packet: Box::new([0; HEADER_LEN + MAX_PAYLOAD]),
+        shared: shared.clone(),
+    };
+    let capture = capture::start(&capture::CaptureOptions { device: options.device.clone() }, Box::new(sink))?;
+    let links =
+        Links { volume_rx: &capture.volume, commands: &commands, retired: &retired, shared: &shared, stop: &stop };
+    let result = control_loop(&options, &links);
+    drop(capture);
+    let errors = shared.send_errors.load(Ordering::Relaxed);
+    if errors > 0 {
+        log::debug!("{errors} packets could not be sent");
+    }
+    result
 }
 
 fn random_u32() -> u32 {
@@ -187,13 +192,17 @@ impl Connection {
     }
 }
 
-fn control_loop(
-    options: &StreamOptions,
-    volume_rx: mpsc::Receiver<DeviceVolume>,
-    commands: &mpsc::Sender<Command>,
-    shared: &Shared,
-    stop: &AtomicBool,
-) -> Result<()> {
+/// The control thread's links to the capture and the real-time sink.
+struct Links<'a> {
+    volume_rx: &'a mpsc::Receiver<DeviceVolume>,
+    commands: &'a mpsc::SyncSender<Command>,
+    retired: &'a mpsc::Receiver<Box<Active>>,
+    shared: &'a Shared,
+    stop: &'a AtomicBool,
+}
+
+fn control_loop(options: &StreamOptions, links: &Links) -> Result<()> {
+    let Links { volume_rx, commands, stop, .. } = *links;
     let session = random_u32();
     let sender = gethostname::gethostname().to_string_lossy().into_owned();
     let mut volume = DeviceVolume::default();
@@ -228,15 +237,7 @@ fn control_loop(
         while let Ok(v) = volume_rx.try_recv() {
             volume = v;
         }
-        match stream_to(
-            &connection,
-            options,
-            &volume_rx,
-            &mut volume,
-            commands,
-            shared,
-            stop,
-        ) {
+        match stream_to(&connection, options, links, &mut volume) {
             Ok(()) => {}
             Err(e) => {
                 if e.downcast_ref::<Fatal>().is_some() {
@@ -266,17 +267,8 @@ impl std::fmt::Display for Fatal {
 }
 impl std::error::Error for Fatal {}
 
-fn connect(
-    receiver: &Receiver,
-    session: u32,
-    sender: &str,
-    stop: &AtomicBool,
-) -> Result<Option<Connection>> {
-    let any: SocketAddr = if receiver.control.is_ipv4() {
-        "0.0.0.0:0".parse()?
-    } else {
-        "[::]:0".parse()?
-    };
+fn connect(receiver: &Receiver, session: u32, sender: &str, stop: &AtomicBool) -> Result<Option<Connection>> {
+    let any: SocketAddr = if receiver.control.is_ipv4() { "0.0.0.0:0".parse()? } else { "[::]:0".parse()? };
     let socket = UdpSocket::bind(any)?;
     socket.connect(receiver.control)?;
     socket.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -298,11 +290,7 @@ fn connect(
         if stop.load(Ordering::SeqCst) {
             return Ok(None);
         }
-        connection.send(&ToReceiver::Hello {
-            v: PROTOCOL_VERSION,
-            session,
-            sender,
-        });
+        connection.send(&ToReceiver::Hello { v: PROTOCOL_VERSION, session, sender });
         let deadline = Instant::now() + HANDSHAKE_WAIT;
         while Instant::now() < deadline {
             match connection.recv() {
@@ -324,23 +312,12 @@ fn connect(
     )
 }
 
-fn stream_to(
-    connection: &Connection,
-    options: &StreamOptions,
-    volume_rx: &mpsc::Receiver<DeviceVolume>,
-    volume: &mut DeviceVolume,
-    commands: &mpsc::Sender<Command>,
-    shared: &Shared,
-    stop: &AtomicBool,
-) -> Result<()> {
+fn stream_to(connection: &Connection, options: &StreamOptions, links: &Links, volume: &mut DeviceVolume) -> Result<()> {
+    let Links { volume_rx, commands, retired, shared, stop } = *links;
     let w = &connection.welcome;
     let session = connection.session;
     if w.v > PROTOCOL_VERSION {
-        log::warn!(
-            "{} speaks protocol v{}, we speak v{PROTOCOL_VERSION}; consider updating",
-            w.receiver,
-            w.v
-        );
+        log::warn!("{} speaks protocol v{}, we speak v{PROTOCOL_VERSION}; consider updating", w.receiver, w.v);
     }
     let codec = negotiate(options.codec, &w.codecs)?;
     let format = ToReceiver::Format {
@@ -355,18 +332,11 @@ fn stream_to(
     connection.send(&format);
 
     let media_addr = SocketAddr::new(connection.receiver.control.ip(), w.media_port);
-    let pipeline = PacketPipeline::new(
-        encode::new(codec)?,
-        session,
-        random_u32() as u16,
-        random_u32(),
-    );
+    let pipeline = PacketPipeline::new(encode::new(codec)?, session, random_u32() as u16, random_u32());
+    let socket = media::socket_for(media_addr).context("media socket")?;
     commands
-        .send(Command::Start {
-            socket: media::socket_for(media_addr).context("media socket")?,
-            pipeline: Box::new(pipeline),
-        })
-        .map_err(|_| anyhow::anyhow!("media loop has exited"))?;
+        .send(Command::Start(Box::new(Active { socket, pipeline })))
+        .map_err(|_| anyhow::anyhow!("capture has stopped"))?;
     discovery::remember(&connection.receiver, w);
     log::info!(
         "streaming {} to {} ({}, {}) at {}",
@@ -385,6 +355,7 @@ fn stream_to(
     let tty = std::io::stderr().is_terminal();
 
     loop {
+        while retired.try_recv().is_ok() {}
         if stop.load(Ordering::SeqCst) {
             if tty {
                 eprintln!();
@@ -397,18 +368,10 @@ fn stream_to(
             *volume = v;
         }
         if changed {
-            connection.send(&ToReceiver::Volume {
-                session,
-                volume: volume.gain,
-                muted: volume.muted,
-            });
+            connection.send(&ToReceiver::Volume { session, volume: volume.gain, muted: volume.muted });
         }
         if last_keepalive.elapsed() >= KEEPALIVE_INTERVAL {
-            connection.send(&ToReceiver::Keepalive {
-                session,
-                volume: volume.gain,
-                muted: volume.muted,
-            });
+            connection.send(&ToReceiver::Keepalive { session, volume: volume.gain, muted: volume.muted });
             last_keepalive = Instant::now();
         }
         match connection.recv() {
@@ -419,26 +382,15 @@ fn stream_to(
                 }
                 status = s;
             }
-            Some(FromReceiver::FormatOk { session: s }) if s == session => {
-                last_reply = Instant::now()
-            }
-            Some(FromReceiver::Error {
-                session: s,
-                message,
-            }) if s.is_none_or(|s| s == session as i64) => {
+            Some(FromReceiver::FormatOk { session: s }) if s == session => last_reply = Instant::now(),
+            Some(FromReceiver::Error { session: s, message }) if s.is_none_or(|s| s == session as i64) => {
                 if message.contains("codec") || message.contains("supported") {
-                    return Err(
-                        Fatal(format!("{} refused the stream: {message}", w.receiver)).into(),
-                    );
+                    return Err(Fatal(format!("{} refused the stream: {message}", w.receiver)).into());
                 }
                 bail!("{} reported: {message}", w.receiver);
             }
             Some(FromReceiver::Stop { session: s, reason }) if s == session => {
-                bail!(
-                    "{} ended the session: {}",
-                    w.receiver,
-                    reason.unwrap_or_default()
-                );
+                bail!("{} ended the session: {}", w.receiver, reason.unwrap_or_default());
             }
             _ => {}
         }
@@ -446,24 +398,14 @@ fn stream_to(
             bail!("{} stopped responding", w.receiver);
         }
 
-        let report_every = if tty {
-            Duration::from_millis(500)
-        } else {
-            Duration::from_secs(60)
-        };
+        let report_every = if tty { Duration::from_millis(500) } else { Duration::from_secs(60) };
         if last_report.elapsed() >= report_every {
             let packets = shared.packets.load(Ordering::Relaxed);
             let rate = (packets - last_packets) as f64 / last_report.elapsed().as_secs_f64();
             last_packets = packets;
             last_report = Instant::now();
             let peak = f32::from_bits(shared.peak.swap(0, Ordering::Relaxed));
-            let line = status_line(
-                &status,
-                peak,
-                rate,
-                shared.sending.load(Ordering::Relaxed),
-                volume,
-            );
+            let line = status_line(&status, peak, rate, shared.sending.load(Ordering::Relaxed), volume);
             if tty {
                 let mut err = std::io::stderr();
                 let _ = write!(err, "\r{line:<110}");
@@ -483,33 +425,16 @@ fn negotiate(requested: Codec, offered: &[String]) -> Result<Codec> {
         log::warn!("receiver doesn't support {}; using L16", requested.name());
         return Ok(Codec::L16);
     }
-    Err(Fatal(format!(
-        "receiver supports none of our codecs (offers {offered:?})"
-    ))
-    .into())
+    Err(Fatal(format!("receiver supports none of our codecs (offers {offered:?})")).into())
 }
 
-fn status_line(
-    s: &Status,
-    peak: f32,
-    packet_rate: f64,
-    sending: bool,
-    volume: &DeviceVolume,
-) -> String {
+fn status_line(s: &Status, peak: f32, packet_rate: f64, sending: bool, volume: &DeviceVolume) -> String {
     let level = if sending && packet_rate > 0.0 {
-        format!(
-            "{:>6.1} dB {}",
-            meter::dbfs(peak).max(-99.9),
-            meter::bar(meter::dbfs(peak), 12)
-        )
+        format!("{:>6.1} dB {}", meter::dbfs(peak).max(-99.9), meter::bar(meter::dbfs(peak), 12))
     } else {
         format!("{:<22}", "silent (not sending)")
     };
-    let vol = if volume.muted {
-        "muted".into()
-    } else {
-        format!("{:.0}%", volume.slider_percent())
-    };
+    let vol = if volume.muted { "muted".into() } else { format!("{:.0}%", volume.slider_percent()) };
     format!(
         "{level}  {packet_rate:>3.0} pkt/s  buffer {:>3.0}/{:.0} ms  output {:>3.0} ms  loss {:.1}%  underruns {}  vol {vol}",
         s.buffer_ms, s.target_ms, s.output_ms, s.loss_pct, s.underruns

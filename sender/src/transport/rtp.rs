@@ -11,11 +11,7 @@ pub struct Packetizer {
 
 impl Packetizer {
     pub fn new(ssrc: u32, initial_seq: u16, payload_type: u8) -> Self {
-        Self {
-            ssrc,
-            seq: initial_seq,
-            payload_type: payload_type & 0x7F,
-        }
+        Self { ssrc, seq: initial_seq, payload_type: payload_type & 0x7F }
     }
 
     /// Writes the 12-byte header of the next packet and advances the sequence number.
@@ -38,23 +34,7 @@ mod tests {
         let mut p = Packetizer::new(0xDEAD_BEEF, 0x1234, 96);
         let mut h = [0u8; HEADER_LEN];
         p.write_header(&mut h, 0x0102_0304, true);
-        assert_eq!(
-            h,
-            [
-                0x80,
-                0x80 | 96,
-                0x12,
-                0x34,
-                1,
-                2,
-                3,
-                4,
-                0xDE,
-                0xAD,
-                0xBE,
-                0xEF
-            ]
-        );
+        assert_eq!(h, [0x80, 0x80 | 96, 0x12, 0x34, 1, 2, 3, 4, 0xDE, 0xAD, 0xBE, 0xEF]);
         p.write_header(&mut h, 0, false);
         assert_eq!(h[1], 96);
         assert_eq!(&h[2..4], &[0x12, 0x35]);

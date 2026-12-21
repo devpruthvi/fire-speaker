@@ -22,11 +22,7 @@ pub struct SilenceGate {
 
 impl SilenceGate {
     pub fn new(sample_rate: u32) -> Self {
-        Self {
-            hold_frames: sample_rate as usize * HOLD_MS / 1000,
-            silent_frames: 0,
-            open: false,
-        }
+        Self { hold_frames: sample_rate as usize * HOLD_MS / 1000, silent_frames: 0, open: false }
     }
 
     pub fn is_open(&self) -> bool {
