@@ -2,6 +2,7 @@
   lib,
   rustPlatform,
   pkg-config,
+  cmake,
   pipewire,
 }:
 
@@ -14,9 +15,12 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [
     pkg-config
+    cmake # opusic-sys builds a static libopus
     rustPlatform.bindgenHook
   ];
   buildInputs = [ pipewire ];
+  # cmake is only for the bundled libopus; cargo drives the build.
+  dontUseCmakeConfigure = true;
 
   meta = {
     description = "Stream computer audio to a Fire TV running the Fire Speaker receiver";

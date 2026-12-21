@@ -1,10 +1,11 @@
-//! Audio encoders: L16 (RFC 3551) and, later, Opus (RFC 7587).
+//! Audio encoders: L16 (RFC 3551) and Opus (RFC 7587).
 //!
 //! An encoder turns one packet's worth of interleaved stereo `f32` samples into
 //! an RTP payload, writing into a caller-provided buffer so the hot path never
 //! allocates.
 
 mod l16;
+mod opus;
 
 use crate::capture::SAMPLE_RATE;
 use anyhow::Result;
@@ -62,6 +63,6 @@ pub trait Encoder: Send {
 pub fn new(codec: Codec) -> Result<Box<dyn Encoder>> {
     match codec {
         Codec::L16 => Ok(Box::new(l16::L16)),
-        Codec::Opus => anyhow::bail!("the Opus codec is not available yet"),
+        Codec::Opus => Ok(Box::new(opus::Opus::new()?)),
     }
 }

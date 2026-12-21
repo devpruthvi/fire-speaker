@@ -7,6 +7,7 @@ import io.github.nvpr.firespeaker.core.audio.Format
 import io.github.nvpr.firespeaker.core.audio.ToneSource
 import io.github.nvpr.firespeaker.core.codec.Decoder
 import io.github.nvpr.firespeaker.core.codec.L16Decoder
+import io.github.nvpr.firespeaker.core.codec.OpusDecoder
 import io.github.nvpr.firespeaker.core.jitter.PlayoutEngine
 import io.github.nvpr.firespeaker.core.protocol.Protocol
 import io.github.nvpr.firespeaker.net.ControlServer
@@ -60,7 +61,7 @@ class Speaker(
     private val media = MediaReceiver()
     private val control = ControlServer(this)
 
-    val codecs: List<String> = listOf(Protocol.CODEC_L16)
+    val codecs: List<String> = listOf(Protocol.CODEC_L16, Protocol.CODEC_OPUS)
 
     fun start() {
         media.start()
@@ -237,6 +238,7 @@ class Speaker(
         stopPlayback(s)
         val decoder: Decoder = when (format.codec) {
             Protocol.CODEC_L16 -> L16Decoder()
+            Protocol.CODEC_OPUS -> OpusDecoder()
             else -> error("unreachable: ${format.codec}")
         }
         val engine = PlayoutEngine(

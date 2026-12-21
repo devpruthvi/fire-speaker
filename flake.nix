@@ -58,6 +58,7 @@
               rustfmt
               pkg-config
               clang
+              cmake # bundled libopus
               pipewire.dev
               # Android receiver
               jdk17
