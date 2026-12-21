@@ -4,6 +4,7 @@ mod capture;
 mod discovery;
 mod encode;
 mod meter;
+mod stream;
 mod transport;
 
 use anyhow::Result;
@@ -36,6 +37,9 @@ enum Command {
         /// Receiver address; skips mDNS discovery.
         #[arg(long)]
         host: Option<IpAddr>,
+        /// Receiver name (mDNS instance) to connect to; default: the last one used.
+        #[arg(long, conflicts_with = "host")]
+        name: Option<String>,
         /// Audio codec on the wire.
         #[arg(long, value_enum, default_value_t = Codec::L16)]
         codec: Codec,
@@ -80,14 +84,23 @@ fn main() -> Result<()> {
         Command::Monitor { device } => monitor(&device),
         Command::Stream {
             host,
+            name,
             codec,
             latency_ms,
             device,
-        } => {
-            anyhow::bail!(
-                "streaming is not implemented yet (host={host:?}, codec={codec:?}, latency={latency_ms:?}, device={device})"
-            )
-        }
+        } => stream::run(
+            stream::StreamOptions {
+                host,
+                name,
+                codec: match codec {
+                    Codec::L16 => encode::Codec::L16,
+                    Codec::Opus => encode::Codec::Opus,
+                },
+                latency_ms,
+                device,
+            },
+            stop_flag()?,
+        ),
     }
 }
 

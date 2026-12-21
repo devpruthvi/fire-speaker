@@ -58,6 +58,29 @@ pub struct Capture {
     _backend: Backend,
 }
 
+impl Capture {
+    /// Splits the capture so its parts can move to different threads. Capture
+    /// stops when the returned guard is dropped.
+    pub fn split(
+        self,
+    ) -> (
+        rtrb::Consumer<f32>,
+        mpsc::Receiver<DeviceVolume>,
+        Arc<AtomicU64>,
+        CaptureGuard,
+    ) {
+        (
+            self.samples,
+            self.volume,
+            self.overruns,
+            CaptureGuard(self._backend),
+        )
+    }
+}
+
+/// Keeps the capture backend running.
+pub struct CaptureGuard(#[allow(dead_code)] Backend);
+
 #[cfg(target_os = "linux")]
 type Backend = pipewire::Handle;
 #[cfg(not(target_os = "linux"))]

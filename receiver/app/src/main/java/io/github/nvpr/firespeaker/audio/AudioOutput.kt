@@ -1,6 +1,7 @@
 package io.github.nvpr.firespeaker.audio
 
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTimestamp
 import android.media.AudioTrack
@@ -16,8 +17,18 @@ import io.github.nvpr.firespeaker.core.audio.FrameSource
  * with blocking writes, so playback is paced by the device's audio clock. Works
  * the same on any Android TV device; the platform picks the actual output path.
  */
-class AudioOutput(private val source: FrameSource, private val maxBlockFrames: Int = 1024) {
-    private val track: AudioTrack = buildTrack()
+class AudioOutput(
+    private val source: FrameSource,
+    /** Output to prefer over the platform's routing, e.g. a built-in speaker. */
+    preferredDevice: AudioDeviceInfo? = null,
+    private val maxBlockFrames: Int = 1024,
+) {
+    private val track: AudioTrack = buildTrack().also { track ->
+        if (preferredDevice != null) {
+            val ok = track.setPreferredDevice(preferredDevice)
+            Log.i(TAG, "prefer output ${preferredDevice.productName} (type ${preferredDevice.type}): $ok")
+        }
+    }
     private val timestamp = AudioTimestamp()
 
     @Volatile private var running = false
@@ -41,7 +52,12 @@ class AudioOutput(private val source: FrameSource, private val maxBlockFrames: I
         running = true
         track.play()
         thread = Thread({ loop() }, "audio-out").also { it.start() }
-        Log.i(TAG, "started: buffer=%.1f ms lowLatency=%s".format(bufferMs, isLowLatency))
+        Log.i(
+            TAG,
+            "started: buffer=%.1f ms lowLatency=%s routed=%s".format(
+                bufferMs, isLowLatency, track.routedDevice?.let { "${it.productName}/type ${it.type}" },
+            ),
+        )
     }
 
     /** Stops playback and releases the AudioTrack; this instance can't be restarted. */

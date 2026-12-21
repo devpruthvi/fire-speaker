@@ -3,40 +3,88 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg"
-    android:gravity="center"
-    android:orientation="vertical"
+    android:orientation="horizontal"
     android:padding="48dp">
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/app_name"
-        android:textColor="@color/fg"
-        android:textSize="48sp"
-        android:textStyle="bold" />
+    <!-- Left: status -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:orientation="vertical">
 
-    <TextView
-        android:id="@+id/status"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:textColor="@color/fg_dim"
-        android:textSize="24sp" />
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/app_name"
+            android:textColor="@color/fg"
+            android:textSize="40sp"
+            android:textStyle="bold" />
 
-    <Button
-        android:id="@+id/test_tone"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="32dp"
-        android:focusable="true"
-        android:focusedByDefault="true"
-        android:text="@string/test_tone" />
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:textColor="@color/accent"
+            android:textSize="24sp" />
 
-    <TextView
-        android:id="@+id/version"
-        android:layout_width="wrap_content"
+        <TextView
+            android:id="@+id/details"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="4dp"
+            android:textColor="@color/fg"
+            android:textSize="16sp" />
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/version"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/fg_dim"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- Right: settings, all reachable with the D-pad -->
+    <LinearLayout
+        android:layout_width="360dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="32dp"
-        android:textColor="@color/fg_dim"
-        android:textSize="16sp" />
+        android:layout_marginStart="48dp"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/volume_label"
+            style="@style/SettingLabel" />
+
+        <SeekBar
+            android:id="@+id/volume"
+            style="@style/SettingSlider"
+            android:focusedByDefault="true"
+            android:nextFocusUp="@id/test_tone" />
+
+        <TextView
+            android:id="@+id/latency_label"
+            style="@style/SettingLabel" />
+
+        <SeekBar
+            android:id="@+id/latency"
+            style="@style/SettingSlider" />
+
+        <Button
+            android:id="@+id/output"
+            style="@style/SettingButton" />
+
+        <Button
+            android:id="@+id/test_tone"
+            style="@style/SettingButton"
+            android:nextFocusDown="@id/volume"
+            android:text="@string/play_test_tone" />
+    </LinearLayout>
 </LinearLayout>
