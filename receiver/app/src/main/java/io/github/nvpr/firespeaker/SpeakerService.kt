@@ -6,13 +6,17 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import io.github.nvpr.firespeaker.platform.Advertiser
 import io.github.nvpr.firespeaker.platform.DeviceInfo
 import io.github.nvpr.firespeaker.platform.Foreground
+import io.github.nvpr.firespeaker.platform.NetworkLocks
 
 /** Foreground service hosting the [Speaker]. */
 class SpeakerService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var foreground: Foreground
+    private lateinit var advertiser: Advertiser
+    private lateinit var locks: NetworkLocks
     lateinit var settings: Settings
         private set
     lateinit var device: DeviceInfo
@@ -35,6 +39,9 @@ class SpeakerService : Service() {
             Log.e(TAG, "cannot start the receiver", e)
             null
         }
+        locks = NetworkLocks(this).apply { holdMulticast(true) }
+        advertiser = Advertiser(this)
+        speaker?.let { advertiser.register(device, it.codecs) }
         instance = this
     }
 
@@ -48,7 +55,9 @@ class SpeakerService : Service() {
 
     override fun onDestroy() {
         instance = null
+        advertiser.unregister()
         speaker?.stop()
+        locks.releaseAll()
         super.onDestroy()
     }
 
@@ -59,6 +68,7 @@ class SpeakerService : Service() {
             else -> getString(R.string.status_idle)
         }
         foreground.update(playing = status.playing || status.toneActive, text = text)
+        locks.holdWifi(status.playing)
     }
 
     companion object {
