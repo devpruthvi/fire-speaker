@@ -9,7 +9,7 @@ repository = "https://github.com/nvpr/fire-speaker"
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
-ctrlc = "3"
+ctrlc = { version = "3", features = ["termination"] }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 log = "0.4"
 mdns-sd = "0.23"

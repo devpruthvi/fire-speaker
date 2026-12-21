@@ -1,0 +1,147 @@
+# NixOS module: runs the Fire Speaker sender as a systemd user service.
+#
+#   imports = [ fire-speaker.nixosModules.default ];
+#   services.fire-speaker.enable = true;
+self:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.services.fire-speaker;
+  inherit (lib) mkEnableOption mkIf mkOption types optionals;
+in
+{
+  options.services.fire-speaker = {
+    enable = mkEnableOption "the Fire Speaker sender, which streams an output device to a Fire TV (or other Android TV) running the Fire Speaker app";
+
+    package = mkOption {
+      type = types.package;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.fire-speaker;
+      defaultText = lib.literalExpression "fire-speaker.packages.\${pkgs.stdenv.hostPlatform.system}.fire-speaker";
+      description = "The fire-speaker package to use.";
+    };
+
+    host = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "192.168.8.21";
+      description = ''
+        IP address of the receiver. When null, the receiver is found over mDNS
+        (the last-used one first, then the only one on the network).
+      '';
+    };
+
+    name = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "Living Room Fire TV Cube";
+      description = "mDNS name of the receiver to use. Ignored when `host` is set.";
+    };
+
+    codec = mkOption {
+      type = types.enum [
+        "l16"
+        "opus"
+      ];
+      default = "l16";
+      description = ''
+        Codec on the wire: `l16` is uncompressed (about 1.5 Mbit/s, best on
+        Ethernet); `opus` is compressed (about 256 kbit/s, best on Wi-Fi).
+      '';
+    };
+
+    latencyMs = mkOption {
+      type = types.nullOr (types.ints.between 20 150);
+      default = null;
+      example = 40;
+      description = ''
+        Jitter-buffer target on the receiver, in milliseconds. When null, the
+        receiver uses its own setting (40 ms unless changed on the TV).
+      '';
+    };
+
+    device = mkOption {
+      type = types.str;
+      default = "fire-speaker";
+      description = "PipeWire sink (node.name) whose output is streamed.";
+    };
+
+    createSink = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Create the `fire-speaker` null sink ("Fire Speaker") in PipeWire, so it
+        appears in the desktop's sound output picker. Leave false if your
+        configuration already defines that sink.
+      '';
+    };
+  };
+
+  config = mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = config.services.pipewire.enable;
+        message = "services.fire-speaker needs services.pipewire.enable = true.";
+      }
+    ];
+
+    environment.systemPackages = [ cfg.package ];
+
+    services.pipewire.extraConfig.pipewire = mkIf cfg.createSink {
+      "90-fire-speaker" = {
+        "context.objects" = [
+          {
+            factory = "adapter";
+            args = {
+              "factory.name" = "support.null-audio-sink";
+              "node.name" = cfg.device;
+              "node.description" = "Fire Speaker";
+              "media.class" = "Audio/Sink";
+              "audio.position" = "FL,FR";
+              "audio.rate" = 48000;
+            };
+          }
+        ];
+      };
+    };
+
+    systemd.user.services.fire-speaker = {
+      description = "Fire Speaker sender";
+      documentation = [ "https://github.com/nvpr/fire-speaker" ];
+      wantedBy = [ "pipewire.service" ];
+      after = [ "pipewire.service" ];
+      bindsTo = [ "pipewire.service" ];
+      serviceConfig = {
+        ExecStart = lib.escapeShellArgs (
+          [
+            (lib.getExe cfg.package)
+            "stream"
+            "--codec"
+            cfg.codec
+            "--device"
+            cfg.device
+          ]
+          ++ optionals (cfg.host != null) [
+            "--host"
+            cfg.host
+          ]
+          ++ optionals (cfg.host == null && cfg.name != null) [
+            "--name"
+            cfg.name
+          ]
+          ++ optionals (cfg.latencyMs != null) [
+            "--latency-ms"
+            (toString cfg.latencyMs)
+          ]
+        );
+        Restart = "on-failure";
+        RestartSec = 5;
+        # Logs go to the journal: journalctl --user -u fire-speaker
+        Environment = [ "RUST_LOG_STYLE=never" ];
+      };
+    };
+  };
+}

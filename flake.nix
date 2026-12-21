@@ -80,6 +80,42 @@
         }
       );
 
+      nixosModules.default = import ./nix/module.nix self;
+      nixosModules.fire-speaker = self.nixosModules.default;
+
+      # `nix flake check` evaluates the module in a minimal NixOS system.
+      checks = forAllSystems (
+        pkgs:
+        let
+          system = pkgs.stdenv.hostPlatform.system;
+          eval = nixpkgs.lib.nixosSystem {
+            inherit system;
+            modules = [
+              self.nixosModules.default
+              {
+                boot.isContainer = true;
+                system.stateVersion = "26.11";
+                services.pipewire.enable = true;
+                services.fire-speaker = {
+                  enable = true;
+                  codec = "opus";
+                  latencyMs = 60;
+                  createSink = true;
+                };
+              }
+            ];
+          };
+          unit = eval.config.systemd.user.services.fire-speaker;
+        in
+        {
+          package = self.packages.${system}.fire-speaker;
+          module = pkgs.writeText "fire-speaker-module-check" ''
+            ${unit.serviceConfig.ExecStart}
+            ${builtins.toJSON eval.config.services.pipewire.extraConfig.pipewire}
+          '';
+        }
+      );
+
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
     };
 }
