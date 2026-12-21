@@ -22,6 +22,12 @@ deploy: receiver
     adb -s {{device}} install -r {{apk}}
     adb -s {{device}} shell am start -n {{app_id}}/.MainActivity
 
+# Wake the TV device and play a test tone on it (default 10 s).
+tone ms="10000":
+    adb connect {{device}} >/dev/null
+    adb -s {{device}} shell input keyevent KEYCODE_WAKEUP
+    adb -s {{device}} shell am start -n {{app_id}}/.MainActivity --ez test_tone true --ei tone_ms {{ms}}
+
 # Follow the receiver's log on the Fire TV.
 logs:
     adb -s {{device}} logcat -v time --pid=$(adb -s {{device}} shell pidof -s {{app_id}}) 

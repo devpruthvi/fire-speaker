@@ -25,7 +25,9 @@ class SpeakerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_TEST_TONE) playTestTone()
+        if (intent?.action == ACTION_TEST_TONE) {
+            playTestTone(intent.getIntExtra(EXTRA_TONE_MS, DEFAULT_TONE_MS).coerceIn(100, 60_000))
+        }
         return START_STICKY
     }
 
@@ -35,10 +37,10 @@ class SpeakerService : Service() {
         super.onDestroy()
     }
 
-    private fun playTestTone() {
+    private fun playTestTone(durationMs: Int) {
         if (toneOutput != null) return
         Log.i(TAG, "playing test tone")
-        val tone = ToneSource(durationMs = TONE_MS)
+        val tone = ToneSource(durationMs = durationMs)
         foreground.update(playing = true, text = getString(R.string.test_tone))
         val output = AudioOutput(tone).also { toneOutput = it }
         output.start()
@@ -47,12 +49,13 @@ class SpeakerService : Service() {
             output.release()
             toneOutput = null
             foreground.update(playing = false, text = getString(R.string.status_idle))
-        }, TONE_MS + 300L)
+        }, durationMs + 300L)
     }
 
     companion object {
         private const val TAG = "SpeakerService"
-        private const val TONE_MS = 2000
         const val ACTION_TEST_TONE = "io.github.nvpr.firespeaker.action.TEST_TONE"
+        const val EXTRA_TONE_MS = "tone_ms"
+        const val DEFAULT_TONE_MS = 2000
     }
 }

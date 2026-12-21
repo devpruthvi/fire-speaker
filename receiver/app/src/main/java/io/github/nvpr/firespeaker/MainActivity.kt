@@ -30,13 +30,23 @@ class MainActivity : Activity() {
         handleIntent(intent)
     }
 
-    /** `adb shell am start -n <pkg>/.MainActivity --ez test_tone true` plays the tone. */
+    /**
+     * `adb shell am start -n <pkg>/.MainActivity --ez test_tone true [--ei tone_ms 10000]`
+     * plays the test tone.
+     */
     private fun handleIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_TEST_TONE, false) == true) playTestTone()
+        if (intent?.getBooleanExtra(EXTRA_TEST_TONE, false) == true) {
+            playTestTone(intent.getIntExtra(SpeakerService.EXTRA_TONE_MS, SpeakerService.DEFAULT_TONE_MS))
+        }
     }
 
-    private fun playTestTone() {
-        Foreground.start(this, Intent(this, SpeakerService::class.java).setAction(SpeakerService.ACTION_TEST_TONE))
+    private fun playTestTone(durationMs: Int = SpeakerService.DEFAULT_TONE_MS) {
+        Foreground.start(
+            this,
+            Intent(this, SpeakerService::class.java)
+                .setAction(SpeakerService.ACTION_TEST_TONE)
+                .putExtra(SpeakerService.EXTRA_TONE_MS, durationMs),
+        )
     }
 
     companion object {
