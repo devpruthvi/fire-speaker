@@ -1,0 +1,37 @@
+# Run everything inside `nix develop`.
+
+device := env_var_or_default("FIRE_TV", "192.168.8.21:5555")
+app_id := "io.github.nvpr.firespeaker"
+apk := "receiver/app/build/outputs/apk/debug/app-debug.apk"
+
+default:
+    @just --list
+
+# Build the Rust sender (release).
+sender:
+    cargo build --release --manifest-path sender/Cargo.toml
+
+# Build the Android receiver APK (debug).
+receiver:
+    gradle -p receiver --console=plain :app:assembleDebug
+
+# Build, install on the Fire TV, and launch.
+deploy: receiver
+    adb connect {{device}} >/dev/null
+    adb -s {{device}} install -r {{apk}}
+    adb -s {{device}} shell am start -n {{app_id}}/.MainActivity
+
+# Follow the receiver's log on the Fire TV.
+logs:
+    adb -s {{device}} logcat -v time --pid=$(adb -s {{device}} shell pidof -s {{app_id}}) 
+
+# Run the Rust and Kotlin unit tests.
+test:
+    cargo test --manifest-path sender/Cargo.toml
+    gradle -p receiver --console=plain test
+
+# Lint the sender. Calls cargo-clippy directly, because cargo prefers
+# $CARGO_HOME/bin (rustup shims, if any) over the Nix clippy on PATH.
+lint:
+    cd sender && cargo-clippy clippy -- -D warnings
+    cd sender && cargo-fmt fmt --check

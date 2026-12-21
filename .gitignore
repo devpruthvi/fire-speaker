@@ -1,0 +1,15 @@
+# Rust
+/sender/target/
+# Gradle / Android
+/receiver/.gradle/
+/receiver/.kotlin/
+/receiver/build/
+/receiver/*/build/
+/receiver/local.properties
+*.apk
+.idea/
+*.iml
+# Nix
+/result
+/result-*
+.direnv/

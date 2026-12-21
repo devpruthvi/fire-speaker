@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Fire Speaker</string>
+    <string name="status_idle">Waiting for a sender…</string>
+    <string name="version_fmt">Version %1$s</string>
+</resources>

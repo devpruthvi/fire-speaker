@@ -1,0 +1,17 @@
+[package]
+name = "fire-speaker"
+version = "0.1.0"
+edition = "2024"
+description = "Stream computer audio to a Fire TV running the Fire Speaker receiver"
+license = "MIT"
+repository = "https://github.com/nvpr/fire-speaker"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pipewire = "0.10"
+
+[profile.release]
+lto = "thin"

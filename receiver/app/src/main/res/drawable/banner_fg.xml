@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp" android:height="180dp"
+    android:viewportWidth="320" android:viewportHeight="180">
+    <!-- speaker -->
+    <path android:fillColor="@color/accent"
+        android:pathData="M110,74 h14 l22,-18 v68 l-22,-18 h-14 z" />
+    <!-- sound waves -->
+    <path android:strokeColor="@color/accent" android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:pathData="M160,74 a22,22 0 0,1 0,32" />
+    <path android:strokeColor="@color/fg" android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:pathData="M174,62 a38,38 0 0,1 0,56" />
+    <path android:strokeColor="@color/fg_dim" android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:pathData="M188,50 a54,54 0 0,1 0,80" />
+</vector>
