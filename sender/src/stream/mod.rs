@@ -9,6 +9,7 @@
 //!   the control thread, so nothing is freed on the real-time thread.
 
 mod gate;
+mod mailbox;
 mod pipeline;
 
 use crate::capture::{self, AudioSink, CHANNELS, DeviceVolume, Source};
@@ -18,6 +19,7 @@ use crate::meter;
 use crate::transport::control::{self, FromReceiver, PROTOCOL_VERSION, Status, ToReceiver, Welcome};
 use crate::transport::{media, rtp::HEADER_LEN};
 use anyhow::{Context, Result, bail};
+use mailbox::{Command, Mailbox};
 use pipeline::PacketPipeline;
 use std::hash::{BuildHasher, RandomState};
 use serde::Serialize;
@@ -94,11 +96,6 @@ struct Active {
     pipeline: PacketPipeline,
 }
 
-/// Commands from the control thread to the real-time sink.
-enum Command {
-    Start(Box<Active>),
-    Stop,
-}
 
 /// Counters shared lock-free between the threads.
 #[derive(Default)]
@@ -112,7 +109,7 @@ struct Shared {
 
 /// Real-time half of the stream. See the module docs.
 struct StreamSink {
-    commands: mpsc::Receiver<Command>,
+    commands: Arc<Mailbox<Active>>,
     retired: mpsc::SyncSender<Box<Active>>,
     active: Option<Box<Active>>,
     block: Box<[f32; MAX_BLOCK]>,
@@ -153,7 +150,7 @@ impl StreamSink {
 
 impl AudioSink for StreamSink {
     fn process(&mut self, mut samples: &[f32]) {
-        while let Ok(command) = self.commands.try_recv() {
+        if let Some(command) = self.commands.take() {
             self.retire();
             if let Command::Start(active) = command {
                 self.active = Some(active);
@@ -177,10 +174,10 @@ impl AudioSink for StreamSink {
 /// Streams until `stop` is set or an error that reconnecting can't fix.
 pub fn run(options: StreamOptions, stop: Arc<AtomicBool>, observer: &dyn Observer) -> Result<()> {
     let shared = Arc::new(Shared::default());
-    let (commands, command_rx) = mpsc::sync_channel(4);
+    let commands = Arc::new(Mailbox::default());
     let (retired_tx, retired) = mpsc::sync_channel(4);
     let sink = StreamSink {
-        commands: command_rx,
+        commands: commands.clone(),
         retired: retired_tx,
         active: None,
         block: Box::new([0.0; MAX_BLOCK]),
@@ -249,7 +246,7 @@ impl Connection {
 struct Links<'a> {
     capture: &'a capture::Capture,
     volume_rx: &'a mpsc::Receiver<DeviceVolume>,
-    commands: &'a mpsc::SyncSender<Command>,
+    commands: &'a Mailbox<Active>,
     retired: &'a mpsc::Receiver<Box<Active>>,
     shared: &'a Shared,
     stop: &'a AtomicBool,
@@ -306,7 +303,7 @@ fn control_loop(options: &StreamOptions, links: &Links) -> Result<()> {
                 observer.event(Event::Waiting { message: format!("{e:#}") });
             }
         }
-        let _ = commands.send(Command::Stop);
+        commands.post(Command::Stop);
         if stop.load(Ordering::SeqCst) {
             connection.send(&ToReceiver::Stop { session });
             log::info!("stopped streaming to {}", connection.welcome.receiver);
@@ -394,9 +391,7 @@ fn stream_to(connection: &Connection, options: &StreamOptions, links: &Links, vo
     let media_addr = SocketAddr::new(connection.receiver.control.ip(), w.media_port);
     let pipeline = PacketPipeline::new(encode::new(codec)?, session, random_u32() as u16, random_u32());
     let socket = media::socket_for(media_addr).context("media socket")?;
-    commands
-        .send(Command::Start(Box::new(Active { socket, pipeline })))
-        .map_err(|_| anyhow::anyhow!("capture has stopped"))?;
+    commands.post(Command::Start(Box::new(Active { socket, pipeline })));
     discovery::remember(&connection.receiver, w);
     log::info!(
         "streaming {} to {} ({}, {}) at {}",
