@@ -1,11 +1,13 @@
 # Builds and tests the sender and the desktop app on Linux, Windows and macOS,
 # and the receiver APK for the TV; uploads the installers, the command line
-# tool and the APK as artifacts.
+# tool and the APK as artifacts. Pushing a v* tag also publishes them as a
+# GitHub release.
 name: build
 
 on:
   push:
     branches: [master, main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -116,3 +118,32 @@ jobs:
             app/target/release/bundle/dmg/*.dmg
             sender/target/release/fire-speaker
             sender/target/release/fire-speaker.exe
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [tv, desktop]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      # The command line binaries share a name on every OS: give each its own.
+      - name: Collect files
+        run: |
+          mkdir dist
+          cd artifacts
+          cp fire-speaker-TV/fire-speaker-tv.apk ../dist/
+          find . -path '*/bundle/*' -type f -exec cp {} ../dist/ \;
+          cp fire-speaker-Linux/sender/target/release/fire-speaker ../dist/fire-speaker-linux-x86_64
+          cp fire-speaker-macOS/sender/target/release/fire-speaker ../dist/fire-speaker-macos-aarch64
+          cp fire-speaker-Windows/sender/target/release/fire-speaker.exe ../dist/fire-speaker-windows-x86_64.exe
+          ls -l ../dist
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Fire Speaker ${GITHUB_REF_NAME#v}" --generate-notes

@@ -18,18 +18,20 @@ The computer finds the TV by itself, as long as both are on the same network.
 
 ## Download
 
-Every push to `master` builds everything on GitHub Actions. Open the
-[latest build](https://github.com/devpruthvi/fire-speaker/actions/workflows/build.yml?query=branch%3Amaster+is%3Asuccess),
-choose the top run, and download from **Artifacts** (you need to be signed in to GitHub):
+Download from the [latest release](https://github.com/devpruthvi/fire-speaker/releases/latest):
 
-| Artifact | Contents |
+| Device | File |
 |---|---|
-| `fire-speaker-TV` | `fire-speaker-tv.apk`: the receiver, for the TV |
-| `fire-speaker-Windows` | `Fire Speaker_…_x64-setup.exe` (or `.msi`), and `fire-speaker.exe` |
-| `fire-speaker-macOS` | `Fire Speaker_…_aarch64.dmg` (Apple silicon), and `fire-speaker` |
-| `fire-speaker-Linux` | `.deb`, `.AppImage`, and `fire-speaker` |
+| TV | `fire-speaker-tv.apk` |
+| Windows | `Fire Speaker_…_x64-setup.exe` (or `.msi`) |
+| macOS (Apple silicon) | `Fire Speaker_…_aarch64.dmg` |
+| Linux | `.deb` or `.AppImage` |
+| Command line tool | `fire-speaker-linux-x86_64`, `fire-speaker-macos-aarch64`, `fire-speaker-windows-x86_64.exe` |
 
-Each artifact downloads as a zip; unzip it first.
+Every push to `master` also builds everything on GitHub Actions: the newest
+builds are under **Artifacts** of the
+[latest run](https://github.com/devpruthvi/fire-speaker/actions/workflows/build.yml?query=branch%3Amaster+is%3Asuccess)
+(sign in to GitHub; each downloads as a zip).
 
 The builds aren't signed with a publisher certificate, so Windows and macOS
 warn the first time you open them (see below).
@@ -89,8 +91,8 @@ then install, and open it once again.
 
 ### Windows (10 and 11)
 
-1. **Run `Fire Speaker_…_x64-setup.exe`** from the `fire-speaker-Windows`
-   artifact, or use the `.msi` instead.
+1. **Run `Fire Speaker_…_x64-setup.exe`** from the release,
+   or use the `.msi` instead.
 2. **If SmartScreen** says "Windows protected your PC", choose **More info → Run anyway**.
 3. **Open Fire Speaker** from the Start menu.
 4. **If Windows Firewall asks**, allow Fire Speaker on **private networks**.
@@ -98,7 +100,7 @@ then install, and open it once again.
 
 ### macOS (14.6 or later, Apple silicon)
 
-1. **Open the `.dmg`** from the `fire-speaker-macOS` artifact and drag
+1. **Open the `.dmg`** from the release and drag
    **Fire Speaker** to **Applications**.
 2. **Open it.** macOS says it can't check the app for malware. Go to **System
    Settings → Privacy & Security**, find the Fire Speaker message, and choose
@@ -185,7 +187,8 @@ service) keep taking the TV from each other.
 
 ## Command line
 
-The `fire-speaker` tool in each artifact does the same without a window:
+The `fire-speaker` tool (`fire-speaker-<os>-<arch>` in the release; rename it
+to `fire-speaker`, and on macOS and Linux `chmod +x` it) does the same without a window:
 
 ```sh
 fire-speaker stream                 # stream to the TV
