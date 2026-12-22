@@ -1,5 +1,6 @@
 # Builds and tests the sender and the desktop app on Linux, Windows and macOS,
-# and uploads the installers and the command line tool as artifacts.
+# and the receiver APK for the TV; uploads the installers, the command line
+# tool and the APK as artifacts.
 name: build
 
 on:
@@ -16,6 +17,37 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  tv:
+    name: TV app (Android)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.8"
+
+      # Keep in sync with flake.nix (android.compileSdk, android.buildTools).
+      - name: Android SDK packages
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.1.0" > /dev/null
+
+      - name: Build and test
+        run: gradle -p receiver --console=plain test :app:assembleRelease
+
+      - name: Name the APK
+        run: cp receiver/app/build/outputs/apk/release/app-release.apk fire-speaker-tv.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fire-speaker-TV
+          if-no-files-found: error
+          path: fire-speaker-tv.apk
+
   desktop:
     name: ${{ matrix.name }}
     strategy:
