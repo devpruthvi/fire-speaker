@@ -110,7 +110,7 @@ in
 
     systemd.user.services.fire-speaker = {
       description = "Fire Speaker sender";
-      documentation = [ "https://github.com/nvpr/fire-speaker" ];
+      documentation = [ "https://github.com/devpruthvi/fire-speaker" ];
       # Start at login and whenever PipeWire (re)starts; stop with PipeWire.
       wantedBy = [
         "default.target"

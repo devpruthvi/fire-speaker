@@ -24,7 +24,7 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "Stream computer audio to a Fire TV running the Fire Speaker receiver";
-    homepage = "https://github.com/nvpr/fire-speaker";
+    homepage = "https://github.com/devpruthvi/fire-speaker";
     license = lib.licenses.mit;
     mainProgram = "fire-speaker";
     platforms = lib.platforms.linux;
