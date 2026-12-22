@@ -1,7 +1,9 @@
-# NixOS module: runs the Fire Speaker sender as a systemd user service.
+# NixOS module: runs the Fire Speaker sender as a systemd user service, and/or
+# installs the desktop app.
 #
 #   imports = [ fire-speaker.nixosModules.default ];
-#   services.fire-speaker.enable = true;
+#   services.fire-speaker.enable = true;      # the sender as a service
+#   services.fire-speaker.app.enable = true;  # the desktop app (window + tray)
 self:
 {
   config,
@@ -11,11 +13,31 @@ self:
 }:
 let
   cfg = config.services.fire-speaker;
-  inherit (lib) mkEnableOption mkIf mkOption types optionals;
+  inherit (lib)
+    mkEnableOption
+    mkIf
+    mkMerge
+    mkOption
+    types
+    optionals
+    ;
 in
 {
   options.services.fire-speaker = {
     enable = mkEnableOption "the Fire Speaker sender, which streams an output device to a Fire TV (or other Android TV) running the Fire Speaker app";
+
+    app = {
+      enable = mkEnableOption ''
+        the Fire Speaker desktop app. Run either the app or the service, not both:
+        the TV plays the most recent sender, so the two would keep taking it from
+        each other'';
+      package = mkOption {
+        type = types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.fire-speaker-app;
+        defaultText = lib.literalExpression "fire-speaker.packages.\${pkgs.stdenv.hostPlatform.system}.fire-speaker-app";
+        description = "The Fire Speaker app package to use.";
+      };
+    };
 
     package = mkOption {
       type = types.package;
@@ -80,72 +102,77 @@ in
     };
   };
 
-  config = mkIf cfg.enable {
-    assertions = [
-      {
-        assertion = config.services.pipewire.enable;
-        message = "services.fire-speaker needs services.pipewire.enable = true.";
-      }
-    ];
-
-    environment.systemPackages = [ cfg.package ];
-
-    services.pipewire.extraConfig.pipewire = mkIf cfg.createSink {
-      "90-fire-speaker" = {
-        "context.objects" = [
-          {
-            factory = "adapter";
-            args = {
-              "factory.name" = "support.null-audio-sink";
-              "node.name" = cfg.device;
-              "node.description" = "Fire Speaker";
-              "media.class" = "Audio/Sink";
-              "audio.position" = "FL,FR";
-              "audio.rate" = 48000;
-            };
-          }
-        ];
-      };
-    };
-
-    systemd.user.services.fire-speaker = {
-      description = "Fire Speaker sender";
-      documentation = [ "https://github.com/devpruthvi/fire-speaker" ];
-      # Start at login and whenever PipeWire (re)starts; stop with PipeWire.
-      wantedBy = [
-        "default.target"
-        "pipewire.service"
+  config = mkMerge [
+    (mkIf cfg.app.enable {
+      environment.systemPackages = [ cfg.app.package ];
+    })
+    (mkIf cfg.enable {
+      assertions = [
+        {
+          assertion = config.services.pipewire.enable;
+          message = "services.fire-speaker needs services.pipewire.enable = true.";
+        }
       ];
-      after = [ "pipewire.service" ];
-      bindsTo = [ "pipewire.service" ];
-      serviceConfig = {
-        ExecStart = lib.escapeShellArgs (
-          [
-            (lib.getExe cfg.package)
-            "stream"
-            "--codec"
-            cfg.codec
-            "--device"
-            cfg.device
-          ]
-          ++ optionals (cfg.host != null) [
-            "--host"
-            cfg.host
-          ]
-          ++ optionals (cfg.host == null && cfg.name != null) [
-            "--name"
-            cfg.name
-          ]
-          ++ optionals (cfg.latencyMs != null) [
-            "--latency-ms"
-            (toString cfg.latencyMs)
-          ]
-        );
-        Restart = "on-failure";
-        RestartSec = 5;
-        # Logs go to the journal: journalctl --user -u fire-speaker
-        Environment = [ "RUST_LOG_STYLE=never" ];
+
+      environment.systemPackages = [ cfg.package ];
+
+      services.pipewire.extraConfig.pipewire = mkIf cfg.createSink {
+        "90-fire-speaker" = {
+          "context.objects" = [
+            {
+              factory = "adapter";
+              args = {
+                "factory.name" = "support.null-audio-sink";
+                "node.name" = cfg.device;
+                "node.description" = "Fire Speaker";
+                "media.class" = "Audio/Sink";
+                "audio.position" = "FL,FR";
+                "audio.rate" = 48000;
+              };
+            }
+          ];
+        };
       };
-    };
-  };
+
+      systemd.user.services.fire-speaker = {
+        description = "Fire Speaker sender";
+        documentation = [ "https://github.com/devpruthvi/fire-speaker" ];
+        # Start at login and whenever PipeWire (re)starts; stop with PipeWire.
+        wantedBy = [
+          "default.target"
+          "pipewire.service"
+        ];
+        after = [ "pipewire.service" ];
+        bindsTo = [ "pipewire.service" ];
+        serviceConfig = {
+          ExecStart = lib.escapeShellArgs (
+            [
+              (lib.getExe cfg.package)
+              "stream"
+              "--codec"
+              cfg.codec
+              "--device"
+              cfg.device
+            ]
+            ++ optionals (cfg.host != null) [
+              "--host"
+              cfg.host
+            ]
+            ++ optionals (cfg.host == null && cfg.name != null) [
+              "--name"
+              cfg.name
+            ]
+            ++ optionals (cfg.latencyMs != null) [
+              "--latency-ms"
+              (toString cfg.latencyMs)
+            ]
+          );
+          Restart = "on-failure";
+          RestartSec = 5;
+          # Logs go to the journal: journalctl --user -u fire-speaker
+          Environment = [ "RUST_LOG_STYLE=never" ];
+        };
+      };
+    })
+  ];
 }

@@ -6,7 +6,10 @@
   outputs =
     { self, nixpkgs }:
     let
-      systems = [ "x86_64-linux" "aarch64-linux" ];
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f (pkgsFor system));
 
       # Own nixpkgs instance: the Android SDK is unfree and needs its licence accepted.
@@ -30,6 +33,7 @@
     {
       packages = forAllSystems (pkgs: {
         fire-speaker = pkgs.callPackage ./nix/package.nix { };
+        fire-speaker-app = pkgs.callPackage ./nix/app.nix { };
         default = self.packages.${pkgs.stdenv.hostPlatform.system}.fire-speaker;
       });
 
@@ -37,7 +41,10 @@
         pkgs:
         let
           androidComposition = pkgs.androidenv.composeAndroidPackages {
-            platformVersions = [ android.minSdk android.compileSdk ];
+            platformVersions = [
+              android.minSdk
+              android.compileSdk
+            ];
             buildToolsVersions = [ android.buildTools ];
             includeEmulator = false;
             includeNDK = false;

@@ -33,6 +33,21 @@ tab). They are not signed: on Windows, SmartScreen asks once ("More info" →
 Run only one sender at a time: the TV plays the most recent one, so the app and
 the command line tool (or the NixOS service) would keep taking it from each other.
 
+### NixOS
+
+```nix
+# flake.nix
+inputs.fire-speaker = {
+  url = "github:devpruthvi/fire-speaker";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+
+# configuration.nix (with inputs passed through specialArgs)
+imports = [ inputs.fire-speaker.nixosModules.default ];
+services.fire-speaker.app.enable = true;  # the desktop app
+# services.fire-speaker.enable = true;    # or the sender as a user service
+```
+
 ## Command line
 
 ```sh
