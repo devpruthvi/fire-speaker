@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.nvpr.firespeaker"
         minSdk = 28 // Fire TV Cube 3rd gen: Fire OS 7, Android 9
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 1
+        versionName = "0.1.0"
     }
 
     buildTypes {
