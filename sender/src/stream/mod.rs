@@ -11,7 +11,7 @@
 mod gate;
 mod pipeline;
 
-use crate::capture::{self, AudioSink, CHANNELS, DeviceVolume};
+use crate::capture::{self, AudioSink, CHANNELS, DeviceVolume, Source};
 use crate::discovery::{self, Receiver};
 use crate::encode::{self, Codec, MAX_PAYLOAD};
 use crate::meter;
@@ -20,7 +20,7 @@ use crate::transport::{media, rtp::HEADER_LEN};
 use anyhow::{Context, Result, bail};
 use pipeline::PacketPipeline;
 use std::hash::{BuildHasher, RandomState};
-use std::io::{IsTerminal, Write};
+use serde::Serialize;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -41,7 +41,51 @@ pub struct StreamOptions {
     pub name: Option<String>,
     pub codec: Codec,
     pub latency_ms: Option<u32>,
-    pub device: String,
+    pub source: Source,
+}
+
+/// What the stream is doing, for a user interface.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Event {
+    /// Looking for the receiver on the network.
+    Searching,
+    /// Found it; handshaking.
+    Connecting { receiver: String, address: String },
+    /// Audio is flowing (or ready to, once something plays).
+    Streaming { receiver: String, model: String, platform: String, codec: String, address: String },
+    /// Periodic statistics while streaming.
+    Report(Report),
+    /// Something went wrong; retrying shortly.
+    Waiting { message: String },
+    /// The stream has ended.
+    Stopped,
+}
+
+/// Statistics, sent every [`REPORT_INTERVAL`] while streaming.
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    /// The receiver's own view: buffer, loss, underruns.
+    pub status: Status,
+    /// Peak level of the captured audio since the last report, in dBFS (at least -120).
+    pub peak_db: f32,
+    pub packet_rate: f64,
+    /// False while silence suppression holds packets back.
+    pub sending: bool,
+    pub volume: DeviceVolume,
+}
+
+pub const REPORT_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Receives [`Event`]s from the control thread.
+pub trait Observer: Send + Sync {
+    fn event(&self, event: Event);
+}
+
+impl<F: Fn(Event) + Send + Sync> Observer for F {
+    fn event(&self, event: Event) {
+        self(event)
+    }
 }
 
 /// A connected media path: where to send and how to encode.
@@ -130,7 +174,8 @@ impl AudioSink for StreamSink {
     }
 }
 
-pub fn run(options: StreamOptions, stop: Arc<AtomicBool>) -> Result<()> {
+/// Streams until `stop` is set or an error that reconnecting can't fix.
+pub fn run(options: StreamOptions, stop: Arc<AtomicBool>, observer: &dyn Observer) -> Result<()> {
     let shared = Arc::new(Shared::default());
     let (commands, command_rx) = mpsc::sync_channel(4);
     let (retired_tx, retired) = mpsc::sync_channel(4);
@@ -143,7 +188,7 @@ pub fn run(options: StreamOptions, stop: Arc<AtomicBool>) -> Result<()> {
         packet: Box::new([0; HEADER_LEN + MAX_PAYLOAD]),
         shared: shared.clone(),
     };
-    let capture = capture::start(&capture::CaptureOptions { device: options.device.clone() }, Box::new(sink))?;
+    let capture = capture::start(&capture::CaptureOptions { source: options.source.clone() }, Box::new(sink))?;
     let links = Links {
         capture: &capture,
         volume_rx: &capture.volume,
@@ -151,8 +196,10 @@ pub fn run(options: StreamOptions, stop: Arc<AtomicBool>) -> Result<()> {
         retired: &retired,
         shared: &shared,
         stop: &stop,
+        observer,
     };
     let result = control_loop(&options, &links);
+    observer.event(Event::Stopped);
     drop(capture);
     let errors = shared.send_errors.load(Ordering::Relaxed);
     if errors > 0 {
@@ -206,16 +253,18 @@ struct Links<'a> {
     retired: &'a mpsc::Receiver<Box<Active>>,
     shared: &'a Shared,
     stop: &'a AtomicBool,
+    observer: &'a dyn Observer,
 }
 
 fn control_loop(options: &StreamOptions, links: &Links) -> Result<()> {
-    let Links { volume_rx, commands, stop, .. } = *links;
+    let Links { volume_rx, commands, stop, observer, .. } = *links;
     let session = random_u32();
     let sender = gethostname::gethostname().to_string_lossy().into_owned();
     let mut volume = DeviceVolume::default();
     let mut announced_wait = false;
 
     while !stop.load(Ordering::SeqCst) {
+        observer.event(Event::Searching);
         let receiver = match discovery::resolve(options.host, options.name.as_deref(), stop) {
             Ok(Some(r)) => r,
             Ok(None) => break, // stopped
@@ -224,10 +273,12 @@ fn control_loop(options: &StreamOptions, links: &Links) -> Result<()> {
                     log::warn!("{e:#}; retrying");
                     announced_wait = true;
                 }
+                observer.event(Event::Waiting { message: format!("{e:#}") });
                 sleep_unless_stopped(stop, RETRY_DELAY);
                 continue;
             }
         };
+        observer.event(Event::Connecting { receiver: receiver.label(), address: receiver.control.to_string() });
         let connection = match connect(&receiver, session, &sender, stop) {
             Ok(Some(c)) => c,
             Ok(None) => break,
@@ -236,6 +287,7 @@ fn control_loop(options: &StreamOptions, links: &Links) -> Result<()> {
                     log::warn!("{e:#}; retrying");
                     announced_wait = true;
                 }
+                observer.event(Event::Waiting { message: format!("{e:#}") });
                 sleep_unless_stopped(stop, RETRY_DELAY);
                 continue;
             }
@@ -251,6 +303,7 @@ fn control_loop(options: &StreamOptions, links: &Links) -> Result<()> {
                     return Err(e);
                 }
                 log::warn!("{e:#}; reconnecting");
+                observer.event(Event::Waiting { message: format!("{e:#}") });
             }
         }
         let _ = commands.send(Command::Stop);
@@ -320,7 +373,7 @@ fn connect(receiver: &Receiver, session: u32, sender: &str, stop: &AtomicBool) -
 }
 
 fn stream_to(connection: &Connection, options: &StreamOptions, links: &Links, volume: &mut DeviceVolume) -> Result<()> {
-    let Links { volume_rx, commands, retired, shared, stop, .. } = *links;
+    let Links { volume_rx, commands, retired, shared, stop, observer, .. } = *links;
     let w = &connection.welcome;
     let session = connection.session;
     if w.v > PROTOCOL_VERSION {
@@ -353,13 +406,19 @@ fn stream_to(connection: &Connection, options: &StreamOptions, links: &Links, vo
         w.platform,
         media_addr
     );
+    observer.event(Event::Streaming {
+        receiver: w.receiver.clone(),
+        model: w.model.clone(),
+        platform: w.platform.clone(),
+        codec: codec.name().to_owned(),
+        address: media_addr.to_string(),
+    });
 
     let mut status = Status::default();
     let mut last_reply = Instant::now();
     let mut last_keepalive = Instant::now() - KEEPALIVE_INTERVAL;
     let mut last_report = Instant::now();
     let mut last_packets = 0;
-    let tty = std::io::stderr().is_terminal();
 
     loop {
         while retired.try_recv().is_ok() {}
@@ -367,9 +426,6 @@ fn stream_to(connection: &Connection, options: &StreamOptions, links: &Links, vo
             return Err(Fatal("capture stopped: the output device is gone".into()).into());
         }
         if stop.load(Ordering::SeqCst) {
-            if tty {
-                eprintln!();
-            }
             return Ok(());
         }
         let mut changed = false;
@@ -408,21 +464,19 @@ fn stream_to(connection: &Connection, options: &StreamOptions, links: &Links, vo
             bail!("{} stopped responding", w.receiver);
         }
 
-        let report_every = if tty { Duration::from_millis(500) } else { Duration::from_secs(60) };
-        if last_report.elapsed() >= report_every {
+        if last_report.elapsed() >= REPORT_INTERVAL {
             let packets = shared.packets.load(Ordering::Relaxed);
-            let rate = (packets - last_packets) as f64 / last_report.elapsed().as_secs_f64();
+            let packet_rate = (packets - last_packets) as f64 / last_report.elapsed().as_secs_f64();
             last_packets = packets;
             last_report = Instant::now();
             let peak = f32::from_bits(shared.peak.swap(0, Ordering::Relaxed));
-            let line = status_line(&status, peak, rate, shared.sending.load(Ordering::Relaxed), volume);
-            if tty {
-                let mut err = std::io::stderr();
-                let _ = write!(err, "\r{line:<110}");
-                let _ = err.flush();
-            } else {
-                log::info!("{line}");
-            }
+            observer.event(Event::Report(Report {
+                status: status.clone(),
+                peak_db: meter::dbfs(peak).max(-120.0),
+                packet_rate,
+                sending: shared.sending.load(Ordering::Relaxed),
+                volume: *volume,
+            }));
         }
     }
 }
@@ -436,19 +490,6 @@ fn negotiate(requested: Codec, offered: &[String]) -> Result<Codec> {
         return Ok(Codec::L16);
     }
     Err(Fatal(format!("receiver supports none of our codecs (offers {offered:?})")).into())
-}
-
-fn status_line(s: &Status, peak: f32, packet_rate: f64, sending: bool, volume: &DeviceVolume) -> String {
-    let level = if sending && packet_rate > 0.0 {
-        format!("{:>6.1} dB {}", meter::dbfs(peak).max(-99.9), meter::bar(meter::dbfs(peak), 12))
-    } else {
-        format!("{:<22}", "silent (not sending)")
-    };
-    let vol = if volume.muted { "muted".into() } else { format!("{:.0}%", volume.slider_percent()) };
-    format!(
-        "{level}  {packet_rate:>3.0} pkt/s  buffer {:>3.0}/{:.0} ms  output {:>3.0} ms  loss {:.1}%  underruns {}  vol {vol}",
-        s.buffer_ms, s.target_ms, s.output_ms, s.loss_pct, s.underruns
-    )
 }
 
 #[cfg(test)]

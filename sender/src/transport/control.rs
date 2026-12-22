@@ -72,7 +72,7 @@ pub struct Welcome {
     pub media_port: u16,
 }
 
-#[derive(Deserialize, Debug, Clone, Default)]
+#[derive(Deserialize, Serialize, Debug, Clone, Default)]
 #[serde(default)]
 pub struct Status {
     pub session: u32,

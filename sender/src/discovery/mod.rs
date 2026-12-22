@@ -8,7 +8,8 @@ mod state;
 
 use crate::transport::{CONTROL_PORT, control::Welcome};
 use anyhow::{Context, Result, bail};
-use mdns_sd::{ServiceDaemon, ServiceEvent};
+use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent};
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +21,7 @@ pub const SERVICE_TYPE: &str = "_firespeaker._udp.local.";
 const BROWSE_TIME: Duration = Duration::from_secs(3);
 
 /// A receiver's control endpoint and what we know about it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Receiver {
     pub control: SocketAddr,
     /// mDNS instance name, if discovered.
@@ -53,28 +54,74 @@ fn browse(
         let Ok(event) = events.recv_timeout(Duration::from_millis(100)) else {
             continue;
         };
-        if let ServiceEvent::ServiceResolved(service) = event {
-            let Some(ip) = service.get_addresses_v4().into_iter().min() else {
-                continue;
-            };
-            let name = mdns_sd::instance_name_unescaped(&service.fullname);
-            let txt = |key| service.get_property_val_str(key).map(str::to_owned);
-            let codecs = txt("codecs").map(|c| c.split(',').map(str::to_owned).collect()).unwrap_or_default();
-            log::debug!("found {name} at {ip}:{}", service.port);
-            found.insert(
-                name.clone(),
-                Receiver {
-                    control: SocketAddr::new(IpAddr::V4(ip), service.port),
-                    name: Some(name),
-                    model: txt("model"),
-                    platform: txt("platform"),
-                    codecs,
-                },
-            );
+        if let ServiceEvent::ServiceResolved(service) = event
+            && let Some(receiver) = from_service(&service)
+        {
+            log::debug!("found {} at {}", receiver.label(), receiver.control);
+            found.insert(receiver.label(), receiver);
         }
     }
     let _ = daemon.shutdown();
     Ok(found)
+}
+
+fn from_service(service: &ResolvedService) -> Option<Receiver> {
+    let ip = service.get_addresses_v4().into_iter().min()?;
+    let name = mdns_sd::instance_name_unescaped(&service.fullname);
+    let txt = |key| service.get_property_val_str(key).map(str::to_owned);
+    let codecs = txt("codecs").map(|c| c.split(',').map(str::to_owned).collect()).unwrap_or_default();
+    Some(Receiver {
+        control: SocketAddr::new(IpAddr::V4(ip), service.port),
+        name: Some(name),
+        model: txt("model"),
+        platform: txt("platform"),
+        codecs,
+    })
+}
+
+/// Keeps browsing in the background and reports the receivers on the network
+/// whenever that list changes. Dropping it stops browsing.
+pub struct Watcher {
+    daemon: ServiceDaemon,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let _ = self.daemon.stop_browse(SERVICE_TYPE);
+        let _ = self.daemon.shutdown();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub fn watch(on_change: impl Fn(Vec<Receiver>) + Send + 'static) -> Result<Watcher> {
+    let daemon = ServiceDaemon::new().context("cannot start mDNS")?;
+    let events = daemon.browse(SERVICE_TYPE).context("cannot browse mDNS")?;
+    let thread = std::thread::Builder::new().name("mdns-watch".into()).spawn(move || {
+        // Keyed by the escaped full name, which removals carry.
+        let mut found: BTreeMap<String, Receiver> = BTreeMap::new();
+        on_change(vec![]);
+        while let Ok(event) = events.recv() {
+            let changed = match event {
+                ServiceEvent::ServiceResolved(service) => match from_service(&service) {
+                    Some(r) => {
+                        let old = found.insert(service.fullname.clone(), r.clone());
+                        old.is_none_or(|o| o.control != r.control || o.codecs != r.codecs)
+                    }
+                    None => false,
+                },
+                ServiceEvent::ServiceRemoved(_, fullname) => found.remove(&fullname).is_some(),
+                ServiceEvent::SearchStopped(_) => break,
+                _ => false,
+            };
+            if changed {
+                on_change(found.values().cloned().collect());
+            }
+        }
+    })?;
+    Ok(Watcher { daemon, thread: Some(thread) })
 }
 
 /// `fire-speaker list`.

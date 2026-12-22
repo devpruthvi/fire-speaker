@@ -1,22 +1,38 @@
 //! Fire Speaker sender: captures computer audio and streams it to a Fire TV.
 
-mod capture;
-mod discovery;
-mod encode;
-mod meter;
-mod stream;
-mod transport;
-
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
-use std::io::Write;
+use fire_speaker::capture::{self, DeviceVolume, Source};
+use fire_speaker::stream::{self, Event, Report};
+use fire_speaker::{discovery, encode, meter};
+use std::io::{IsTerminal, Write};
 use std::net::IpAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// Default output device to capture: the sink named `fire-speaker`.
-const DEFAULT_DEVICE: &str = "fire-speaker";
+/// What to capture: `--system-audio`, `--device <id>`, or by default the Fire
+/// Speaker output device on Linux and the system audio elsewhere.
+#[derive(clap::Args)]
+struct SourceArgs {
+    /// Output device to capture (see `fire-speaker devices`).
+    #[arg(long, conflicts_with = "system_audio")]
+    device: Option<String>,
+    /// Capture everything the computer plays on its default output.
+    #[arg(long)]
+    system_audio: bool,
+}
+
+impl SourceArgs {
+    fn source(&self) -> Source {
+        match (&self.device, self.system_audio) {
+            (Some(d), _) => Source::Device(d.clone()),
+            (None, true) => Source::SystemOutput,
+            (None, false) if cfg!(target_os = "linux") => Source::Device(capture::VIRTUAL_OUTPUT.into()),
+            (None, false) => Source::SystemOutput,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(name = "fire-speaker", version, about)]
@@ -32,6 +48,8 @@ struct Cli {
 enum Command {
     /// List Fire Speaker receivers on the local network.
     List,
+    /// List the output devices that can be captured.
+    Devices,
     /// Capture the Fire Speaker output and stream it to a receiver.
     Stream {
         /// Receiver address; skips mDNS discovery.
@@ -47,15 +65,13 @@ enum Command {
         /// Default: the receiver's own setting.
         #[arg(long, value_parser = clap::value_parser!(u32).range(20..=150))]
         latency_ms: Option<u32>,
-        /// Output device (PipeWire sink name) to capture.
-        #[arg(long, default_value = DEFAULT_DEVICE)]
-        device: String,
+        #[command(flatten)]
+        source: SourceArgs,
     },
     /// Show live levels of the captured output, without streaming.
     Monitor {
-        /// Output device (PipeWire sink name) to capture.
-        #[arg(long, default_value = DEFAULT_DEVICE)]
-        device: String,
+        #[command(flatten)]
+        source: SourceArgs,
     },
 }
 
@@ -79,8 +95,9 @@ fn main() -> Result<()> {
 
     match cli.command {
         Command::List => discovery::list(),
-        Command::Monitor { device } => monitor(&device),
-        Command::Stream { host, name, codec, latency_ms, device } => stream::run(
+        Command::Devices => devices(),
+        Command::Monitor { source } => monitor(&source.source()),
+        Command::Stream { host, name, codec, latency_ms, source } => stream::run(
             stream::StreamOptions {
                 host,
                 name,
@@ -89,9 +106,10 @@ fn main() -> Result<()> {
                     Codec::Opus => encode::Codec::Opus,
                 },
                 latency_ms,
-                device,
+                source: source.source(),
             },
             stop_flag()?,
+            &StatusPrinter::default(),
         ),
     }
 }
@@ -128,12 +146,24 @@ impl capture::AudioSink for MeterSink {
     }
 }
 
-fn monitor(device: &str) -> Result<()> {
+fn devices() -> Result<()> {
+    for d in capture::output_devices()? {
+        let mark = if d.is_default { "  (default)" } else { "" };
+        println!("{:<40} {}{mark}", d.name, d.id);
+    }
+    Ok(())
+}
+
+fn monitor(source: &Source) -> Result<()> {
     let stop = stop_flag()?;
     let meter = Arc::new(Meter::default());
     let capture =
-        capture::start(&capture::CaptureOptions { device: device.to_owned() }, Box::new(MeterSink(meter.clone())))?;
-    eprintln!("Capturing the monitor of \"{device}\". Play something to Fire Speaker; Ctrl-C to quit.");
+        capture::start(&capture::CaptureOptions { source: source.clone() }, Box::new(MeterSink(meter.clone())))?;
+    let what = match source {
+        Source::SystemOutput => "the system audio".to_owned(),
+        Source::Device(d) => format!("\"{d}\""),
+    };
+    eprintln!("Capturing {what}. Play something; Ctrl-C to quit.");
 
     let mut volume = capture::DeviceVolume::default();
     let mut out = std::io::stderr();
@@ -147,7 +177,7 @@ fn monitor(device: &str) -> Result<()> {
         }
         let peaks = meter.peaks.each_ref().map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)));
         let frames = meter.frames.swap(0, Ordering::Relaxed);
-        let vol = if volume.muted { "muted".to_string() } else { format!("{:3.0}%", volume.slider_percent()) };
+        let vol = volume_text(&volume);
         if frames == 0 {
             write!(out, "\r  idle: nothing is playing to this device{:30}vol {vol}  ", "")?;
         } else {
@@ -165,4 +195,57 @@ fn monitor(device: &str) -> Result<()> {
     }
     eprintln!();
     Ok(())
+}
+
+/// Prints stream reports: a live line on a terminal, a log line a minute otherwise.
+struct StatusPrinter {
+    tty: bool,
+    last_log: Mutex<Option<Instant>>,
+}
+
+impl Default for StatusPrinter {
+    fn default() -> Self {
+        Self { tty: std::io::stderr().is_terminal(), last_log: Mutex::new(None) }
+    }
+}
+
+impl stream::Observer for StatusPrinter {
+    fn event(&self, event: Event) {
+        match event {
+            Event::Report(report) => {
+                let line = status_line(&report);
+                if self.tty {
+                    let mut err = std::io::stderr();
+                    let _ = write!(err, "\r{line:<110}");
+                    let _ = err.flush();
+                } else {
+                    let mut last = self.last_log.lock().unwrap();
+                    if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                        *last = Some(Instant::now());
+                        log::info!("{line}");
+                    }
+                }
+            }
+            Event::Stopped | Event::Waiting { .. } if self.tty => eprintln!(),
+            _ => {}
+        }
+    }
+}
+
+fn status_line(r: &Report) -> String {
+    let s = &r.status;
+    let level = if r.sending && r.packet_rate > 0.0 {
+        format!("{:>6.1} dB {}", r.peak_db.max(-99.9), meter::bar(r.peak_db, 12))
+    } else {
+        format!("{:<22}", "silent (not sending)")
+    };
+    let vol = volume_text(&r.volume);
+    format!(
+        "{level}  {:>3.0} pkt/s  buffer {:>3.0}/{:.0} ms  output {:>3.0} ms  loss {:.1}%  underruns {}  vol {vol}",
+        r.packet_rate, s.buffer_ms, s.target_ms, s.output_ms, s.loss_pct, s.underruns
+    )
+}
+
+fn volume_text(v: &DeviceVolume) -> String {
+    if v.muted { "muted".into() } else { format!("{:.0}%", v.slider_percent()) }
 }
