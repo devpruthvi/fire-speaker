@@ -30,6 +30,20 @@ deploy: receiver
     adb -s {{device}} install -r {{apk}}
     adb -s {{device}} shell am start -n {{app_id}}/.MainActivity
 
+# Render the TV app's banner and launcher icon from receiver/art/*.svg.
+tv-icons:
+    #!/usr/bin/env sh
+    set -e
+    res=receiver/app/src/main/res
+    for d in mdpi:1 hdpi:1.5 xhdpi:2 xxhdpi:3 xxxhdpi:4; do
+        n=${d%%:*}; f=${d##*:}
+        mkdir -p $res/drawable-$n $res/mipmap-$n
+        rsvg-convert -w $(awk "BEGIN{print int(160*$f)}") -h $(awk "BEGIN{print int(90*$f)}") \
+            receiver/art/banner.svg -o $res/drawable-$n/banner.png
+        size=$(awk "BEGIN{print int(48*$f)}")
+        rsvg-convert -w $size -h $size receiver/art/icon.svg -o $res/mipmap-$n/ic_launcher.png
+    done
+
 # Wake the TV device and play a test tone on it (default 10 s).
 tone ms="10000":
     adb connect {{device}} >/dev/null
