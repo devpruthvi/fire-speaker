@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fire Speaker</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <img src="icon.png" alt="" class="logo">
+    <div class="titles">
+      <h1>Fire Speaker</h1>
+      <p id="status-text" class="status-text">Not streaming</p>
+    </div>
+    <span id="status-pill" class="pill idle">Idle</span>
+  </header>
+
+  <main>
+    <button id="toggle" class="primary" type="button">Start streaming</button>
+    <p id="error" class="error" hidden></p>
+
+    <section id="meter-card" class="card meter-card" hidden>
+      <div class="meter"><div id="meter-fill" class="meter-fill"></div></div>
+      <dl class="stats">
+        <div><dt>Level</dt><dd id="stat-level">–</dd></div>
+        <div><dt>Buffer</dt><dd id="stat-buffer">–</dd></div>
+        <div><dt>Loss</dt><dd id="stat-loss">–</dd></div>
+        <div><dt>Underruns</dt><dd id="stat-underruns">–</dd></div>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>TV</h2>
+      <div id="receivers" class="choices" role="radiogroup" aria-label="TV"></div>
+      <p id="no-receivers" class="hint">Looking for TVs running Fire Speaker on this network…</p>
+    </section>
+
+    <section class="card">
+      <h2>Audio</h2>
+      <div class="choices" role="radiogroup" aria-label="Audio source">
+        <label class="choice" id="source-virtual-row">
+          <input type="radio" name="source" value="virtual">
+          <span><strong>Fire Speaker output</strong>
+            <small>Pick “Fire Speaker” as the output in your sound settings or in an app.</small></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="source" value="system">
+          <span><strong>Everything this computer plays</strong>
+            <small id="system-hint">Captures the default output; it keeps playing here too.</small></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="source" value="device">
+          <span><strong>One output device</strong>
+            <small>For example a virtual audio cable.</small></span>
+        </label>
+      </div>
+      <div id="device-row" class="row" hidden>
+        <select id="device" aria-label="Output device"></select>
+        <button id="refresh-devices" type="button" class="ghost" title="Refresh the list">↻</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Stream</h2>
+      <div class="field">
+        <label for="codec">Quality</label>
+        <select id="codec">
+          <option value="opus">Opus: compressed, best on Wi-Fi</option>
+          <option value="l16">Lossless PCM: best on Ethernet</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="latency">Delay</label>
+        <select id="latency">
+          <option value="">The TV's setting</option>
+          <option value="20">20 ms (wired only)</option>
+          <option value="40">40 ms</option>
+          <option value="60">60 ms</option>
+          <option value="80">80 ms</option>
+          <option value="100">100 ms</option>
+          <option value="150">150 ms (unsteady Wi-Fi)</option>
+        </select>
+      </div>
+    </section>
+
+    <section class="card toggles">
+      <label class="check"><input type="checkbox" id="launch-at-login"> Open at login (in the tray)</label>
+      <label class="check"><input type="checkbox" id="stream-on-launch"> Start streaming when the app opens</label>
+    </section>
+  </main>
+
+  <footer><span id="version"></span> · Closing the window keeps streaming in the tray.</footer>
+  <script src="app.js"></script>
+</body>
+</html>

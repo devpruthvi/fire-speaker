@@ -60,6 +60,15 @@
               clang
               cmake # bundled libopus
               pipewire.dev
+              # Desktop app (Tauri)
+              cargo-tauri
+              webkitgtk_4_1
+              gtk3
+              libsoup_3
+              openssl
+              librsvg
+              libayatana-appindicator
+              xdotool
               # Android receiver
               jdk17
               gradle
@@ -70,6 +79,8 @@
             ];
 
             LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
+            # Tauri loads the tray library at run time.
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.libayatana-appindicator ];
             ANDROID_HOME = sdkRoot;
             ANDROID_SDK_ROOT = sdkRoot;
             JAVA_HOME = pkgs.jdk17.home;
