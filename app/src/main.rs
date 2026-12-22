@@ -59,7 +59,11 @@ impl Default for Settings {
             receiver: None,
             codec: "opus".into(),
             latency_ms: None,
-            source: if VirtualOutput::SUPPORTED { SourceSetting::Virtual } else { SourceSetting::System },
+            source: if VirtualOutput::SUPPORTED {
+                SourceSetting::Virtual
+            } else {
+                SourceSetting::System
+            },
             stream_on_launch: false,
         }
     }
@@ -75,7 +79,11 @@ impl Settings {
     }
 
     fn codec(&self) -> Codec {
-        if self.codec == "l16" { Codec::L16 } else { Codec::Opus }
+        if self.codec == "l16" {
+            Codec::L16
+        } else {
+            Codec::Opus
+        }
     }
 }
 
@@ -135,7 +143,11 @@ struct EngineState {
 }
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf> {
-    Ok(app.path().app_config_dir().context("no config directory")?.join("settings.json"))
+    Ok(app
+        .path()
+        .app_config_dir()
+        .context("no config directory")?
+        .join("settings.json"))
 }
 
 fn load_settings(app: &AppHandle) -> Settings {
@@ -205,7 +217,10 @@ fn start_engine(app: &AppHandle) -> Result<(), String> {
                     if let Some(e) = &inner.error {
                         log::error!("streaming stopped: {e}");
                     }
-                    let state = EngineState { running: false, error: inner.error.clone() };
+                    let state = EngineState {
+                        running: false,
+                        error: inner.error.clone(),
+                    };
                     drop(inner);
                     engine_changed(&app, state);
                 }
@@ -215,7 +230,13 @@ fn start_engine(app: &AppHandle) -> Result<(), String> {
     inner.engine = Some(Engine { id, stop, thread });
     inner.error = None;
     drop(inner);
-    engine_changed(app, EngineState { running: true, error: None });
+    engine_changed(
+        app,
+        EngineState {
+            running: true,
+            error: None,
+        },
+    );
     Ok(())
 }
 
@@ -227,14 +248,24 @@ fn stop_engine(app: &AppHandle) -> Option<JoinHandle<()>> {
     engine.stop.store(true, Ordering::SeqCst);
     inner.error = None;
     drop(inner);
-    engine_changed(app, EngineState { running: false, error: None });
+    engine_changed(
+        app,
+        EngineState {
+            running: false,
+            error: None,
+        },
+    );
     Some(engine.thread)
 }
 
 /// Tells the window and updates the tray menu.
 fn engine_changed(app: &AppHandle, state: EngineState) {
     if let Some(item) = app.state::<AppState>().lock().tray_toggle.as_ref() {
-        let _ = item.set_text(if state.running { "Stop streaming" } else { "Start streaming" });
+        let _ = item.set_text(if state.running {
+            "Stop streaming"
+        } else {
+            "Start streaming"
+        });
     }
     let _ = app.emit("engine", state);
 }
@@ -245,7 +276,13 @@ fn toggle(app: &AppHandle) {
     } else if let Err(e) = start_engine(app) {
         log::error!("cannot start streaming: {e}");
         app.state::<AppState>().lock().error = Some(e.clone());
-        engine_changed(app, EngineState { running: false, error: Some(e) });
+        engine_changed(
+            app,
+            EngineState {
+                running: false,
+                error: Some(e),
+            },
+        );
     }
 }
 
@@ -267,7 +304,10 @@ fn snapshot(app: AppHandle, state: State<'_, AppState>) -> Snapshot {
         running: inner.engine.is_some(),
         last_event: inner.last_event.clone(),
         error: inner.error.clone(),
-        platform: Platform { os: std::env::consts::OS, virtual_output: VirtualOutput::SUPPORTED },
+        platform: Platform {
+            os: std::env::consts::OS,
+            virtual_output: VirtualOutput::SUPPORTED,
+        },
         launch_at_login,
         version: env!("CARGO_PKG_VERSION"),
     }
@@ -303,7 +343,13 @@ fn update_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
             }
             if let Err(e) = start_engine(&app) {
                 app.state::<AppState>().lock().error = Some(e.clone());
-                engine_changed(&app, EngineState { running: false, error: Some(e) });
+                engine_changed(
+                    &app,
+                    EngineState {
+                        running: false,
+                        error: Some(e),
+                    },
+                );
             }
         });
     }
@@ -323,14 +369,27 @@ fn stop(app: AppHandle) {
 #[tauri::command]
 fn set_launch_at_login(app: AppHandle, enabled: bool) -> Result<(), String> {
     let autostart = app.autolaunch();
-    if enabled { autostart.enable() } else { autostart.disable() }.map_err(|e| e.to_string())
+    if enabled {
+        autostart.enable()
+    } else {
+        autostart.disable()
+    }
+    .map_err(|e| e.to_string())
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Fire Speaker", true, None::<&str>)?;
     let toggle_item = MenuItem::with_id(app, "toggle", "Start streaming", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &toggle_item, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &toggle_item,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
     app.state::<AppState>().lock().tray_toggle = Some(toggle_item);
 
     let mut tray = TrayIconBuilder::with_id("main")
@@ -349,7 +408,12 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
                 show_window(tray.app_handle());
             }
         });
@@ -361,16 +425,31 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("fire_speaker=info,fire_speaker_app=info"))
-        .format_target(false)
-        .init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("fire_speaker=info,fire_speaker_app=info"),
+    )
+    .format_target(false)
+    .init();
 
     tauri::Builder::default()
         // First: a second launch just shows the running app's window.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
-        .plugin(tauri_plugin_autostart::Builder::new().args([HIDDEN_ARG]).build())
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_window(app)
+        }))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .args([HIDDEN_ARG])
+                .build(),
+        )
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![snapshot, devices, update_settings, start, stop, set_launch_at_login])
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            devices,
+            update_settings,
+            start,
+            stop,
+            set_launch_at_login
+        ])
         .on_window_event(|window, event| {
             // Closing the window keeps streaming in the tray; Quit is in the tray menu.
             if let WindowEvent::CloseRequested { api, .. } = event {

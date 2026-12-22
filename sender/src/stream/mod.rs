@@ -21,8 +21,8 @@ use crate::transport::{media, rtp::HEADER_LEN};
 use anyhow::{Context, Result, bail};
 use mailbox::{Command, Mailbox};
 use pipeline::PacketPipeline;
-use std::hash::{BuildHasher, RandomState};
 use serde::Serialize;
+use std::hash::{BuildHasher, RandomState};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -95,7 +95,6 @@ struct Active {
     socket: UdpSocket,
     pipeline: PacketPipeline,
 }
-
 
 /// Counters shared lock-free between the threads.
 #[derive(Default)]

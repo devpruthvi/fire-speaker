@@ -1,0 +1,86 @@
+# Builds and tests the sender and the desktop app on Linux, Windows and macOS,
+# and uploads the installers and the command line tool as artifacts.
+name: build
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+            bundles: deb,appimage
+          - name: Windows
+            os: windows-latest
+            bundles: nsis,msi
+          - name: macOS (Apple silicon)
+            os: macos-latest
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev libclang-dev clang cmake pkg-config \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            sender -> target
+            app -> target
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+
+      - name: Sender tests
+        run: cargo test --manifest-path sender/Cargo.toml
+
+      - name: Clippy
+        run: |
+          cargo clippy --manifest-path sender/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path app/Cargo.toml -- -D warnings
+
+      - name: Command line tool
+        run: cargo build --release --manifest-path sender/Cargo.toml
+
+      - name: App
+        working-directory: app
+        run: cargo tauri build --bundles ${{ matrix.bundles }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fire-speaker-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            app/target/release/bundle/deb/*.deb
+            app/target/release/bundle/appimage/*.AppImage
+            app/target/release/bundle/nsis/*.exe
+            app/target/release/bundle/msi/*.msi
+            app/target/release/bundle/dmg/*.dmg
+            sender/target/release/fire-speaker
+            sender/target/release/fire-speaker.exe

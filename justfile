@@ -12,6 +12,14 @@ default:
 sender:
     cargo build --release --manifest-path sender/Cargo.toml
 
+# Run the desktop app (debug build).
+app:
+    cd app && cargo build && ./target/debug/fire-speaker-app
+
+# Build the desktop app's installer for this platform (Linux: .deb).
+app-bundle bundles="deb":
+    cd app && cargo tauri build --bundles {{bundles}}
+
 # Build the Android receiver APK (debug).
 receiver:
     gradle -p receiver --console=plain :app:assembleDebug
@@ -40,5 +48,7 @@ test:
 # Lint the sender. Calls cargo-clippy directly, because cargo prefers
 # $CARGO_HOME/bin (rustup shims, if any) over the Nix clippy on PATH.
 lint:
-    cd sender && cargo-clippy clippy -- -D warnings
+    cd sender && cargo-clippy clippy --all-targets -- -D warnings
     cd sender && cargo-fmt fmt --check
+    cd app && cargo-clippy clippy -- -D warnings
+    cd app && cargo-fmt fmt --check

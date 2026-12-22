@@ -188,7 +188,8 @@ impl VirtualSink {
                 "audio.rate" => "48000",
                 "object.linger" => "false",
             };
-            let _node: Node = session.core.create_object("adapter", &props).context("cannot create the output device")?;
+            let _node: Node =
+                session.core.create_object("adapter", &props).context("cannot create the output device")?;
             session.roundtrip()?;
             if !session.probe()?.sinks.iter().any(|s| s.id == name) {
                 anyhow::bail!("PipeWire did not create the \"{name}\" output device");
